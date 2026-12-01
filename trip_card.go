@@ -19,15 +19,27 @@ type cardHeader struct {
 }
 
 type cardElement struct {
-	Tag     string        `json:"tag"`
-	Text    *cardText     `json:"text,omitempty"`
-	Alt     *cardText     `json:"alt,omitempty"`
-	Image   string        `json:"img_key,omitempty"`
-	Mode    string        `json:"mode,omitempty"`
-	Preview bool          `json:"preview,omitempty"`
-	Actions []cardElement `json:"actions,omitempty"`
-	URL     string        `json:"url,omitempty"`
-	Type    string        `json:"type,omitempty"`
+	Tag             string        `json:"tag"`
+	Text            *cardText     `json:"text,omitempty"`
+	Alt             *cardText     `json:"alt,omitempty"`
+	Image           string        `json:"img_key,omitempty"`
+	Mode            string        `json:"mode,omitempty"`
+	Preview         bool          `json:"preview,omitempty"`
+	Actions         []cardElement `json:"actions,omitempty"`
+	URL             string        `json:"url,omitempty"`
+	Type            string        `json:"type,omitempty"`
+	Content         string        `json:"content,omitempty"`
+	Columns         []cardColumn  `json:"columns,omitempty"`
+	FlexMode        string        `json:"flex_mode,omitempty"`
+	BackgroundStyle string        `json:"background_style,omitempty"`
+	Notes           []cardText    `json:"elements,omitempty"`
+}
+
+type cardColumn struct {
+	Tag      string        `json:"tag"`
+	Width    string        `json:"width"`
+	Weight   int           `json:"weight"`
+	Elements []cardElement `json:"elements"`
 }
 
 type feishuCard struct {

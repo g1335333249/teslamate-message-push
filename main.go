@@ -20,19 +20,31 @@ import (
 func main() {
 	testFeishu := flag.Bool("test-feishu", false, "send a test notification to the configured Feishu group")
 	testTripCard := flag.Bool("test-trip-card", false, "send a sample route map card to the configured Feishu group")
+	testReportCard := flag.Bool("test-report-card", false, "send a sample usage report card to the configured Feishu group")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := start(ctx, *testFeishu, *testTripCard); err != nil {
+	if err := start(ctx, *testFeishu, *testTripCard, *testReportCard); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
-func start(ctx context.Context, testFeishu, testTripCard bool) error {
+func start(ctx context.Context, testFeishu, testTripCard, testReportCard bool) error {
 	destination, err := loadFeishu()
 	if err != nil {
 		return err
+	}
+	if testReportCard {
+		zone, err := time.LoadLocation("Asia/Shanghai")
+		if err != nil {
+			return err
+		}
+		if err := destination.sendMessage(ctx, sampleUsageReport(time.Now().In(zone))); err != nil {
+			return err
+		}
+		log.Print("Feishu accepted the sample usage report card")
+		return nil
 	}
 	if testTripCard {
 		if destination.images == nil {

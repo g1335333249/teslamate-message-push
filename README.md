@@ -63,6 +63,12 @@ GRANT SELECT ON TABLE public.cars, public.settings, public.drives, public.positi
 
 默认使用 `Asia/Shanghai`，可通过 `REPORT_TIMEZONE` 更改。各周期独立调度，同一天到期时都会发送。卡片按车辆报告行驶里程、时长、行程数、估算净耗电、平均能耗、充电次数、充入电量和已观测到的哨兵停车掉电。净耗电沿用 TeslaMate 按续航差和车辆效率计算的口径。跨边界的行程和充电按重叠时长分摊，仍进行中的记录只采用当时数据库已有的样本。[TeslaMate 行程面板](https://github.com/teslamate-org/teslamate/blob/main/grafana/dashboards/drives.json)
 
+可以用群 Webhook 发送一张演示总结卡片，预览分栏和指标排版。演示使用模拟数据，无需 PostgreSQL 连接，也不会计入定时发送记录。
+
+```sh
+docker compose run --rm teslamate-message-push --test-report-card
+```
+
 哨兵提醒默认每累计下降 2 个百分点触发一次，同一停车期间回升后再次跌到已记录电量时不会重复计入。设置 `SENTRY_DRAIN_PERCENT` 可修改阈值，填写 `SENTRY_BATTERY_KWH=1:60,2:75` 可按各车的可用容量同时显示估算 kWh。掉电可能包含其他停车用电。该数据从服务启用后按 MQTT 观察，连接中断和启用前的哨兵掉电不回填。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
 Compose 的 `usage-data` 卷保存哨兵掉电和飞书已确认的发送记录。暂时失败的报告会重试。停机期间错过推送时，服务恢复后每种周期最多补发最近一期未发送且已到期的报告。独立运行时，数据目录默认是 `./data`，可通过 `DATA_DIR` 修改。用车报告依赖 TeslaMate 的内部表结构，升级 TeslaMate 后请查看报告日志确认查询兼容。
