@@ -1,0 +1,88 @@
+# TeslaMate 消息推送
+
+订阅现有 TeslaMate 的 MQTT 数据，向飞书群发送中文车辆通知。行程卡片展示起点和能耗路线，停车时可以提醒哨兵开启期间的掉电。配置只读 PostgreSQL 连接后，可按时发送每日、每周和每月用车总结。
+
+| 事件配置值 | 触发条件 |
+| --- | --- |
+| `drive_start` | 车辆进入行驶状态，发送起点地图卡片 |
+| `drive_end` | 车辆离开行驶状态，发送分色轨迹、记录时长和 GPS 估算里程 |
+| `charge_start` | 车辆进入充电状态 |
+| `charge_end` | 车辆离开充电状态，包括停止充电 |
+| `low_battery` | 电量从阈值以上降到阈值或以下，默认 20% |
+| `update_available` | 软件更新状态由无更新变为有更新 |
+| `sentry_energy` | 停车且开启哨兵期间，电量每累计下降到提醒阈值 |
+
+## Docker Compose 部署
+
+1. 在目标飞书群的设置中打开「群机器人」，添加「自定义机器人」并复制 Webhook。启用签名校验后，将密钥一并写入本地配置。如果设置了关键词，可使用所有消息均包含的 `TeslaMate`。[飞书自定义机器人使用指南](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)
+2. 在本目录运行 `cp .env.example .env`，填写 `FEISHU_WEBHOOK_URL` 和可选的 `FEISHU_WEBHOOK_SECRET`。
+3. 确认 `TESLAMATE_NETWORK` 是现有 Mosquitto 容器所在的 Docker 网络。可以运行 `docker inspect --format '{{range $name, $config := .NetworkSettings.Networks}}{{println $name}}{{end}}' <Mosquitto 容器名>` 查看。示例使用 `teslamate_default` 和 `tcp://mosquitto:1883`，如果你的网络名、服务名或端口不同，在 `.env` 中更新。
+4. 启动服务，并在目标群确认收到测试消息。
+
+```sh
+docker compose up -d --build
+docker compose run --rm teslamate-message-push --test-feishu
+docker compose logs -f teslamate-message-push
+```
+
+## 启用行程地图
+
+1. 在与目标飞书群相同的租户创建自建应用，开通应用身份的「获取与上传图片或文件资源」权限（`im:resource`），并发布应用。在 `.env` 设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。群消息仍通过原有 Webhook 发送。[飞书图片上传接口](https://open.feishu.cn/document/server-docs/im-v1/image/create)
+2. 执行 `docker compose up -d --build` 应用配置，再运行下列命令。飞书群应收到一张演示卡片，模拟路线前 30% 为红色，后 70% 为绿色。
+
+   ```sh
+   docker compose run --rm teslamate-message-push --test-trip-card
+   ```
+
+开始卡片显示起点 A，结束卡片显示实际收到的 GPS 轨迹及终点 B。服务在状态转换后等待两秒接收可能晚到的定位。图片权限未配置或上传失败时，行程卡片仍可查看已知的起终点链接。
+
+路线按行程经过时间等分为十段。服务对 MQTT 电池功率积分，计入回收电量，再按观测到的 GPS 距离估算净能耗。绿色低于 150 Wh/km，橙色为 150 Wh/km 起且低于 220 Wh/km，红色为 220 Wh/km 或以上，灰色表示功率或里程数据不足。断线、定位间隔超过 90 秒或明显的定位跳点会在路线中留下断点。MQTT 行程数据保存在内存中，服务重启后只能记录重启以后收到的轨迹，颜色和里程均为估算值。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
+
+默认地图在本机绘制 GPS 轨迹、起终点和比例尺。若要在图片上显示道路，设置兼容 WGS84 / Web Mercator 的 256 像素 PNG 或 JPEG XYZ 瓦片服务，例如 `TRIP_MAP_TILE_URL=http://tiles:8080/{z}/{x}/{y}.png`，并填写服务要求的 `TRIP_MAP_ATTRIBUTION`。配置后，服务会向瓦片提供方请求覆盖该行程区域的底图。瓦片服务不可用时自动使用轨迹示意图。
+
+## 用车总结与哨兵耗电
+
+用车总结使用现有群 Webhook 发送卡片。给服务一个可访问 TeslaMate PostgreSQL 的只读角色，在 `.env` 设置 `TESLAMATE_DATABASE_URL`，再运行 `docker compose up -d --build`。同一 Docker 网络里的示例连接串为 `postgres://teslamate_report:密码@database:5432/teslamate?sslmode=disable`。将主机名和数据库名替换为现有部署的值，连接串中的密码需要做 URL 编码。通过远程网络连接时，使用适用于数据库的 TLS 配置。
+
+可在 TeslaMate 数据库中由管理员为已有登录角色授予以下读取权限。
+
+```sql
+GRANT CONNECT ON DATABASE teslamate TO teslamate_report;
+GRANT USAGE ON SCHEMA public TO teslamate_report;
+GRANT SELECT ON TABLE public.cars, public.settings, public.drives, public.positions,
+  public.charging_processes, public.charges TO teslamate_report;
+```
+
+| 总结 | 发送时间 | 统计区间（包含起点，不包含终点） |
+| --- | --- | --- |
+| 每日 | 每天 10:00 | 前一天 10:00 ～ 当天 10:00 |
+| 每周 | 周一 10:00 | 上周一 00:00 ～ 本周一 00:00 |
+| 每月 | 每月 1 日 10:00 | 上月 1 日 00:00 ～ 本月 1 日 00:00 |
+
+默认使用 `Asia/Shanghai`，可通过 `REPORT_TIMEZONE` 更改。各周期独立调度，同一天到期时都会发送。卡片按车辆报告行驶里程、时长、行程数、估算净耗电、平均能耗、充电次数、充入电量和已观测到的哨兵停车掉电。净耗电沿用 TeslaMate 按续航差和车辆效率计算的口径。跨边界的行程和充电按重叠时长分摊，仍进行中的记录只采用当时数据库已有的样本。[TeslaMate 行程面板](https://github.com/teslamate-org/teslamate/blob/main/grafana/dashboards/drives.json)
+
+哨兵提醒默认每累计下降 2 个百分点触发一次，同一停车期间回升后再次跌到已记录电量时不会重复计入。设置 `SENTRY_DRAIN_PERCENT` 可修改阈值，填写 `SENTRY_BATTERY_KWH=1:60,2:75` 可按各车的可用容量同时显示估算 kWh。掉电可能包含其他停车用电。该数据从服务启用后按 MQTT 观察，连接中断和启用前的哨兵掉电不回填。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
+
+Compose 的 `usage-data` 卷保存哨兵掉电和飞书已确认的发送记录。暂时失败的报告会重试。停机期间错过推送时，服务恢复后每种周期最多补发最近一期未发送且已到期的报告。独立运行时，数据目录默认是 `./data`，可通过 `DATA_DIR` 修改。用车报告依赖 TeslaMate 的内部表结构，升级 TeslaMate 后请查看报告日志确认查询兼容。
+
+## 可选配置
+
+| 变量 | 说明 |
+| --- | --- |
+| `MQTT_BROKER` | `tcp://主机:端口` 或 `ssl://主机:端口`。直接运行时默认 `tcp://localhost:1883`。 |
+| `MQTT_USERNAME`、`MQTT_PASSWORD` | Broker 凭据。 |
+| `MQTT_CLIENT_ID` | MQTT 客户端 ID。留空时自动生成。 |
+| `MQTT_NAMESPACE` | 如果 TeslaMate 配置了 MQTT 命名空间，填入相同值。 |
+| `CAR_IDS` | 逗号分隔的 TeslaMate 车辆 ID，例如 `1,2`。留空时监听全部车辆。 |
+| `EVENTS` | 逗号分隔的事件配置值，例如 `drive_end,charge_end,low_battery`。留空时启用全部事件。 |
+| `LOW_BATTERY_PERCENT` | 低电量阈值，范围 `1` 到 `99`。 |
+| `MQTT_POWER_UNIT` | 默认使用 TeslaMate 的 `kw`。如果数据源上报瓦特，设为 `w`。[TeslaMate MQTT 自动发现的功率单位](https://github.com/teslamate-org/teslamate/blob/main/elixir/lib/teslamate/mqtt/pubsub/home_assistant.ex) |
+| `TRIP_ENERGY_LOW_WH_KM`、`TRIP_ENERGY_HIGH_WH_KM` | 绿色和红色的分界值，默认分别为 `150`、`220` Wh/km。 |
+| `TESLAMATE_DATABASE_URL` | TeslaMate PostgreSQL 只读连接串。配置后启用日报、周报和月报。 |
+| `REPORT_TIMEZONE` | 用车报告时区，默认 `Asia/Shanghai`。 |
+| `SENTRY_DRAIN_PERCENT` | 哨兵开启期间停车掉电的通知阈值，默认 2 个百分点。 |
+| `SENTRY_BATTERY_KWH` | 可选，按车辆 ID 配置可用电池容量，格式为 `1:60,2:75`。 |
+
+直接运行时，先将配置写入进程环境，再用 Go 1.24 或更新版本运行 `go run .`。通过 `go run . --test-feishu` 可仅测试飞书通道。
+
+服务以 MQTT 初始读数和重连时收到的保留消息作为状态基线，以免启动或重连时重复提醒。断线期间的事件不会补发。推送队列保存在内存中。连接错误、HTTP 限流和服务器错误会重试，最终失败会写入日志。消息使用车辆名称和最近一次上报的电量。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)

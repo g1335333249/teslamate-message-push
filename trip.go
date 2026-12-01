@@ -1,0 +1,225 @@
+package main
+
+import (
+	"encoding/json"
+	"math"
+	"strconv"
+	"time"
+)
+
+const (
+	driveGrace = 2 * time.Second
+	maxGPSGap  = 90 * time.Second
+)
+
+type coordinate struct {
+	lat, lon float64
+}
+
+func parseLocation(value string) (coordinate, bool) {
+	var location struct {
+		Lat *float64 `json:"latitude"`
+		Lon *float64 `json:"longitude"`
+	}
+	if json.Unmarshal([]byte(value), &location) != nil || location.Lat == nil || location.Lon == nil {
+		return coordinate{}, false
+	}
+	p := coordinate{*location.Lat, *location.Lon}
+	return p, math.Abs(p.lat) <= 90 && math.Abs(p.lon) <= 180
+}
+
+func distanceKM(a, b coordinate) float64 {
+	const radians = math.Pi / 180
+	dLat := (b.lat - a.lat) * radians
+	dLon := (b.lon - a.lon) * radians
+	h := math.Pow(math.Sin(dLat/2), 2) + math.Cos(a.lat*radians)*math.Cos(b.lat*radians)*math.Pow(math.Sin(dLon/2), 2)
+	return 12742 * math.Asin(math.Sqrt(min(1, h)))
+}
+
+type gpsFix struct {
+	point coordinate
+	at    time.Time
+}
+
+type tripLeg struct {
+	from, to                gpsFix
+	km, wh, measuredSeconds float64
+}
+
+type trip struct {
+	started, ended         time.Time
+	partial                bool
+	first, last            *gpsFix
+	legs                   []tripLeg
+	gaps                   int
+	startNotice, endNotice *event
+
+	lastPowerAt            time.Time
+	kw                     float64
+	hasPower, disconnected bool
+	wh, measuredSeconds    float64
+}
+
+func (t *trip) breakTrace() {
+	t.disconnected = true
+	t.hasPower = false
+}
+
+func (t *trip) measure(now time.Time) {
+	if t.hasPower && t.last != nil && now.After(t.lastPowerAt) {
+		until := minTime(now, t.last.at.Add(maxGPSGap))
+		if until.After(t.lastPowerAt) {
+			seconds := until.Sub(t.lastPowerAt).Seconds()
+			t.wh += t.kw * seconds / 3.6
+			t.measuredSeconds += seconds
+		}
+	}
+	t.lastPowerAt = now
+}
+
+func (t *trip) power(value string, scale float64, now time.Time) {
+	t.measure(now)
+	level, err := strconv.ParseFloat(value, 64)
+	t.kw = level * scale
+	t.hasPower = err == nil && !math.IsNaN(t.kw) && math.Abs(t.kw) <= 2000
+}
+
+func (t *trip) location(point coordinate, now time.Time) {
+	if t.last != nil {
+		delta := now.Sub(t.last.at)
+		km := distanceKM(t.last.point, point)
+		if !t.disconnected && delta > 0 && delta <= maxGPSGap && km <= 0.05+delta.Hours()*300 {
+			t.measure(now)
+			t.legs = append(t.legs, tripLeg{
+				from: *t.last, to: gpsFix{point, now}, km: km, wh: t.wh, measuredSeconds: t.measuredSeconds,
+			})
+		} else if delta > 0 {
+			t.gaps++
+		}
+	}
+	fix := &gpsFix{point, now}
+	if t.first == nil {
+		t.first = fix
+	}
+	t.last = fix
+	t.lastPowerAt = now
+	t.wh, t.measuredSeconds = 0, 0
+	t.disconnected = false
+}
+
+func (t *trip) finish(notice event, now time.Time) {
+	t.measure(now)
+	t.hasPower = false
+	t.ended = now
+	t.endNotice = &notice
+}
+
+type tripMap struct {
+	started, ended time.Time
+	first, last    *gpsFix
+	legs           []tripLeg
+	partial        bool
+	gaps           int
+}
+
+func (t *trip) notices(now time.Time) (out []event) {
+	if t.startNotice != nil && !now.Before(t.started.Add(driveGrace)) {
+		notice := *t.startNotice
+		notice.route = &tripMap{started: t.started, first: t.first}
+		out = append(out, notice)
+		t.startNotice = nil
+	}
+	if t.endNotice != nil && !now.Before(t.ended.Add(driveGrace)) {
+		notice := *t.endNotice
+		notice.route = &tripMap{
+			started: t.started, ended: t.ended, first: t.first, last: t.last,
+			legs: t.legs, partial: t.partial, gaps: t.gaps,
+		}
+		out = append(out, notice)
+		t.endNotice = nil
+	}
+	return out
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+type energyBand uint8
+
+const (
+	energyMissing energyBand = iota
+	energyLow
+	energyMedium
+	energyHigh
+)
+
+type energyLeg struct {
+	tripLeg
+	band energyBand
+}
+
+func (t tripMap) energyLegs(low, high float64) ([]energyLeg, float64) {
+	const windows = 10
+	type interval struct {
+		knownKM, wh, measured, seconds float64
+	}
+	var sums [windows]interval
+	windowSize := max(time.Nanosecond, t.ended.Sub(t.started)/windows)
+	type section struct {
+		tripLeg
+		window int
+	}
+	sections := make([]section, 0, len(t.legs))
+	var distance float64
+	for _, leg := range t.legs {
+		distance += leg.km
+		for from := leg.from; from.at.Before(leg.to.at); {
+			index := int(max(0, min(windows-1, from.at.Sub(t.started)/windowSize)))
+			to := leg.to
+			if boundary := t.started.Add(time.Duration(index+1) * windowSize); index < windows-1 && boundary.Before(to.at) {
+				to = leg.fixAt(boundary)
+			}
+			seconds := to.at.Sub(from.at).Seconds()
+			fraction := seconds / leg.to.at.Sub(leg.from.at).Seconds()
+			slice := tripLeg{from, to, leg.km * fraction, leg.wh * fraction, leg.measuredSeconds * fraction}
+			sections = append(sections, section{slice, index})
+			window := &sums[index]
+			window.knownKM += slice.km * min(1, slice.measuredSeconds/seconds)
+			window.wh += slice.wh
+			window.measured += slice.measuredSeconds
+			window.seconds += seconds
+			from = to
+		}
+	}
+	out := make([]energyLeg, 0, len(sections))
+	for _, s := range sections {
+		band := energyMissing
+		w := sums[s.window]
+		const minCoverage = 0.6
+		if s.measuredSeconds >= s.to.at.Sub(s.from.at).Seconds()*minCoverage && w.measured >= w.seconds*minCoverage && w.knownKM >= 0.02 {
+			rate := w.wh / w.knownKM
+			switch {
+			case rate >= high:
+				band = energyHigh
+			case rate >= low:
+				band = energyMedium
+			default:
+				band = energyLow
+			}
+		}
+		out = append(out, energyLeg{s.tripLeg, band})
+	}
+	return out, distance
+}
+
+func (leg tripLeg) fixAt(at time.Time) gpsFix {
+	fraction := float64(at.Sub(leg.from.at)) / float64(leg.to.at.Sub(leg.from.at))
+	from, to := leg.from.point, leg.to.point
+	lat := from.lat + (to.lat-from.lat)*fraction
+	lon := from.lon + math.Remainder(to.lon-from.lon, 360)*fraction
+	return gpsFix{coordinate{lat, math.Remainder(lon, 360)}, at}
+}

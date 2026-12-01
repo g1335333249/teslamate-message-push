@@ -1,0 +1,160 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+
+	"github.com/lib/pq"
+)
+
+type vehicleUsage struct {
+	id                                                  int
+	name                                                string
+	drives, distanceDrives, energyDrives                int
+	distanceKM, drivingSeconds                          float64
+	drivingKWh, energyDistanceKM, energyWithDistanceKWh float64
+	charges, energyCharges                              int
+	chargedKWh                                          float64
+}
+
+func openTeslaMateDB(dsn string) (*sql.DB, error) {
+	connector, err := pq.NewConnector(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("invalid TESLAMATE_DATABASE_URL")
+	}
+	db := sql.OpenDB(connector)
+	db.SetMaxOpenConns(2)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+	return db, nil
+}
+
+func readVehicleUsage(ctx context.Context, db *sql.DB, window reportWindow, selected map[int]bool) ([]vehicleUsage, error) {
+	var ids []int64
+	for id := range selected {
+		ids = append(ids, int64(id))
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "SET LOCAL TIME ZONE 'UTC'"); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, usageSQL, window.start.UTC(), window.end.UTC(), pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var results []vehicleUsage
+	for rows.Next() {
+		var row vehicleUsage
+		if err := rows.Scan(&row.id, &row.name, &row.drives, &row.distanceDrives, &row.distanceKM, &row.drivingSeconds,
+			&row.energyDrives, &row.drivingKWh, &row.energyDistanceKM, &row.energyWithDistanceKWh,
+			&row.charges, &row.energyCharges, &row.chargedKWh); err != nil {
+			return nil, err
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return results, tx.Commit()
+}
+
+// TeslaMate stores its timestamps in UTC. Completed sessions use stored totals;
+// for ongoing sessions only data observed up through the window end is available.
+const usageSQL = `
+WITH bounds AS (
+  SELECT $1::timestamp AS lo, $2::timestamp AS hi,
+         coalesce((SELECT preferred_range::text FROM settings LIMIT 1), 'rated') AS range_kind
+), selected_cars AS (
+  SELECT id, name, efficiency
+  FROM cars
+  WHERE $3::int[] IS NULL OR id = ANY($3)
+), drive_samples AS (
+  SELECT d.car_id, d.start_date AS starts, coalesce(d.end_date, last_position.date) AS ends,
+         CASE WHEN d.end_date IS NULL
+              THEN last_position.odometer - first_position.odometer ELSE d.distance END AS km,
+         CASE WHEN c.efficiency > 0 THEN c.efficiency *
+           CASE WHEN b.range_kind = 'ideal' THEN
+             CASE WHEN d.end_date IS NULL
+                  THEN first_position.ideal_battery_range_km - last_position.ideal_battery_range_km
+                  ELSE d.start_ideal_range_km - d.end_ideal_range_km END
+           ELSE
+             CASE WHEN d.end_date IS NULL
+                  THEN first_position.rated_battery_range_km - last_position.rated_battery_range_km
+                  ELSE d.start_rated_range_km - d.end_rated_range_km END
+           END
+         END AS kwh
+  FROM drives d
+  JOIN selected_cars c ON c.id = d.car_id
+  CROSS JOIN bounds b
+  LEFT JOIN LATERAL (
+    SELECT p.odometer, p.rated_battery_range_km, p.ideal_battery_range_km
+    FROM positions p
+    WHERE d.end_date IS NULL AND p.drive_id = d.id AND p.date <= b.hi
+    ORDER BY p.date ASC, p.id ASC LIMIT 1
+  ) first_position ON true
+  LEFT JOIN LATERAL (
+    SELECT p.date, p.odometer, p.rated_battery_range_km, p.ideal_battery_range_km
+    FROM positions p
+    WHERE d.end_date IS NULL AND p.drive_id = d.id AND p.date <= b.hi
+    ORDER BY p.date DESC, p.id DESC LIMIT 1
+  ) last_position ON true
+  WHERE d.start_date < b.hi AND (d.end_date > b.lo OR d.end_date IS NULL)
+), charge_samples AS (
+  SELECT cp.car_id, cp.start_date AS starts, coalesce(cp.end_date, last_charge.date) AS ends,
+         CASE WHEN cp.end_date IS NULL
+              THEN last_charge.charge_energy_added - first_charge.charge_energy_added
+              ELSE cp.charge_energy_added END AS kwh
+  FROM charging_processes cp
+  JOIN selected_cars c ON c.id = cp.car_id
+  CROSS JOIN bounds b
+  LEFT JOIN LATERAL (
+    SELECT ch.charge_energy_added
+    FROM charges ch
+    WHERE cp.end_date IS NULL AND ch.charging_process_id = cp.id AND ch.date <= b.hi
+    ORDER BY ch.date ASC, ch.id ASC LIMIT 1
+  ) first_charge ON true
+  LEFT JOIN LATERAL (
+    SELECT ch.date, ch.charge_energy_added
+    FROM charges ch
+    WHERE cp.end_date IS NULL AND ch.charging_process_id = cp.id AND ch.date <= b.hi
+    ORDER BY ch.date DESC, ch.id DESC LIMIT 1
+  ) last_charge ON true
+  WHERE cp.start_date < b.hi AND (cp.end_date > b.lo OR cp.end_date IS NULL)
+), drive_parts AS (
+  SELECT car_id, CASE WHEN km >= 0 THEN km END AS km, kwh,
+         extract(epoch FROM least(ends, hi) - greatest(starts, lo)) AS seconds,
+         extract(epoch FROM ends - starts) AS session_seconds
+  FROM drive_samples CROSS JOIN bounds
+  WHERE ends > starts AND ends > lo
+), charge_parts AS (
+  SELECT car_id, CASE WHEN kwh >= 0 THEN kwh END AS kwh,
+         extract(epoch FROM least(ends, hi) - greatest(starts, lo)) / extract(epoch FROM ends - starts) AS portion
+  FROM charge_samples CROSS JOIN bounds
+  WHERE ends > starts AND ends > lo
+), driving AS (
+  SELECT car_id, count(*) AS count, count(km) AS distance_count, sum(km * seconds / session_seconds) AS km, sum(seconds) AS seconds,
+         count(kwh) AS energy_count, sum(kwh * seconds / session_seconds) AS kwh,
+         sum(km * seconds / session_seconds) FILTER (WHERE kwh IS NOT NULL AND km > 0) AS energy_km,
+         sum(kwh * seconds / session_seconds) FILTER (WHERE km > 0) AS energy_with_km
+  FROM drive_parts GROUP BY car_id
+), charging AS (
+  SELECT car_id, count(*) AS count, count(kwh) AS energy_count, sum(kwh * portion) AS kwh
+  FROM charge_parts GROUP BY car_id
+)
+SELECT c.id, coalesce(c.name, ''),
+       coalesce(d.count, 0), coalesce(d.distance_count, 0), coalesce(d.km, 0)::double precision, coalesce(d.seconds, 0)::double precision,
+       coalesce(d.energy_count, 0), coalesce(d.kwh, 0)::double precision, coalesce(d.energy_km, 0)::double precision,
+       coalesce(d.energy_with_km, 0)::double precision,
+       coalesce(ch.count, 0), coalesce(ch.energy_count, 0), coalesce(ch.kwh, 0)::double precision
+FROM selected_cars c
+LEFT JOIN driving d ON c.id = d.car_id
+LEFT JOIN charging ch ON c.id = ch.car_id
+ORDER BY c.id
+`

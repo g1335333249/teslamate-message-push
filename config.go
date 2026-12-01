@@ -1,0 +1,190 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type config struct {
+	broker          string
+	username        string
+	password        string
+	clientID        string
+	carTopic        string
+	carIDs          map[int]bool
+	events          map[string]bool
+	lowBatteryPct   int
+	powerScale      float64
+	mapStyle        mapStyle
+	postgres        string
+	dataDir         string
+	reportZone      *time.Location
+	sentryThreshold int
+	sentryCapacity  map[int]float64
+}
+
+func loadFeishu() (feishu, error) {
+	webhook := strings.TrimSpace(os.Getenv("FEISHU_WEBHOOK_URL"))
+	endpoint, err := url.Parse(webhook)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" {
+		return feishu{}, fmt.Errorf("FEISHU_WEBHOOK_URL must be a valid HTTPS URL")
+	}
+	destination := newFeishu(webhook, os.Getenv("FEISHU_WEBHOOK_SECRET"))
+	id := strings.TrimSpace(os.Getenv("FEISHU_APP_ID"))
+	secret := os.Getenv("FEISHU_APP_SECRET")
+	if (id == "") != (secret == "") {
+		return feishu{}, fmt.Errorf("FEISHU_APP_ID and FEISHU_APP_SECRET must be configured together")
+	}
+	if id != "" {
+		baseURL := "https://open.feishu.cn"
+		if strings.EqualFold(endpoint.Hostname(), "open.larksuite.com") {
+			baseURL = "https://open.larksuite.com"
+		}
+		destination.images = &feishuImages{baseURL: baseURL, id: id, secret: secret, client: destination.client}
+	}
+	return destination, nil
+}
+
+func loadConfig() (config, error) {
+	cfg := config{
+		broker:          strings.TrimSpace(os.Getenv("MQTT_BROKER")),
+		username:        os.Getenv("MQTT_USERNAME"),
+		password:        os.Getenv("MQTT_PASSWORD"),
+		clientID:        strings.TrimSpace(os.Getenv("MQTT_CLIENT_ID")),
+		carTopic:        "teslamate/cars/",
+		lowBatteryPct:   20,
+		powerScale:      1,
+		postgres:        strings.TrimSpace(os.Getenv("TESLAMATE_DATABASE_URL")),
+		dataDir:         strings.TrimSpace(os.Getenv("DATA_DIR")),
+		sentryThreshold: 2,
+	}
+	if cfg.dataDir == "" {
+		cfg.dataDir = "data"
+	}
+	zone := strings.TrimSpace(os.Getenv("REPORT_TIMEZONE"))
+	if zone == "" {
+		zone = "Asia/Shanghai"
+	}
+	location, err := time.LoadLocation(zone)
+	if err != nil {
+		return config{}, fmt.Errorf("REPORT_TIMEZONE must be a valid IANA time zone")
+	}
+	cfg.reportZone = location
+	if raw := strings.TrimSpace(os.Getenv("SENTRY_DRAIN_PERCENT")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 100 {
+			return config{}, fmt.Errorf("SENTRY_DRAIN_PERCENT must be an integer from 1 to 100")
+		}
+		cfg.sentryThreshold = value
+	}
+	if raw := strings.TrimSpace(os.Getenv("SENTRY_BATTERY_KWH")); raw != "" {
+		cfg.sentryCapacity = make(map[int]float64)
+		for entry := range strings.SplitSeq(raw, ",") {
+			idRaw, capacityRaw, _ := strings.Cut(entry, ":")
+			id, idErr := strconv.Atoi(strings.TrimSpace(idRaw))
+			capacity, capacityErr := strconv.ParseFloat(strings.TrimSpace(capacityRaw), 64)
+			if idErr != nil || id <= 0 || capacityErr != nil || math.IsNaN(capacity) || math.IsInf(capacity, 0) || capacity <= 0 {
+				return config{}, fmt.Errorf("SENTRY_BATTERY_KWH must contain car ID and positive usable capacity pairs, such as 1:60,2:75")
+			}
+			cfg.sentryCapacity[id] = capacity
+		}
+	}
+	style, err := loadMapStyle()
+	if err != nil {
+		return config{}, err
+	}
+	cfg.mapStyle = style
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MQTT_POWER_UNIT"))) {
+	case "", "kw":
+	case "w":
+		cfg.powerScale = 0.001
+	default:
+		return config{}, fmt.Errorf("MQTT_POWER_UNIT must be kw or w")
+	}
+	if cfg.broker == "" {
+		cfg.broker = "tcp://localhost:1883"
+	}
+	brokerURL, err := url.Parse(cfg.broker)
+	if err != nil || brokerURL.Hostname() == "" || brokerURL.User != nil ||
+		(brokerURL.Scheme != "tcp" && brokerURL.Scheme != "ssl") ||
+		brokerURL.Path != "" || brokerURL.RawQuery != "" || brokerURL.Fragment != "" {
+		return config{}, fmt.Errorf("MQTT_BROKER must be a tcp:// or ssl:// broker URL; configure credentials separately")
+	}
+	if port, err := strconv.Atoi(brokerURL.Port()); err != nil || port < 1 || port > 65535 {
+		return config{}, fmt.Errorf("MQTT_BROKER must include a valid port")
+	}
+	if ns := strings.TrimSpace(os.Getenv("MQTT_NAMESPACE")); ns != "" {
+		if strings.ContainsAny(ns, "+#\x00") || strings.HasPrefix(ns, "/") || strings.HasSuffix(ns, "/") || strings.Contains(ns, "//") {
+			return config{}, fmt.Errorf("invalid MQTT_NAMESPACE")
+		}
+		cfg.carTopic = "teslamate/" + ns + "/cars/"
+	}
+	if raw := strings.TrimSpace(os.Getenv("LOW_BATTERY_PERCENT")); raw != "" {
+		percent, err := strconv.Atoi(raw)
+		if err != nil || percent < 1 || percent > 99 {
+			return config{}, fmt.Errorf("LOW_BATTERY_PERCENT must be an integer from 1 to 99")
+		}
+		cfg.lowBatteryPct = percent
+	}
+	if raw := strings.TrimSpace(os.Getenv("CAR_IDS")); raw != "" {
+		cfg.carIDs = make(map[int]bool)
+		for value := range strings.SplitSeq(raw, ",") {
+			id, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil || id <= 0 {
+				return config{}, fmt.Errorf("CAR_IDS must contain comma-separated positive integers")
+			}
+			cfg.carIDs[id] = true
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("EVENTS")); raw != "" {
+		cfg.events = make(map[string]bool)
+		for value := range strings.SplitSeq(raw, ",") {
+			kind := strings.TrimSpace(value)
+			if _, ok := eventTitles[kind]; !ok {
+				return config{}, fmt.Errorf("unknown event in EVENTS: %q", kind)
+			}
+			cfg.events[kind] = true
+		}
+	}
+	return cfg, nil
+}
+
+func loadMapStyle() (mapStyle, error) {
+	style := mapStyle{
+		tileURL:     strings.TrimSpace(os.Getenv("TRIP_MAP_TILE_URL")),
+		attribution: strings.TrimSpace(os.Getenv("TRIP_MAP_ATTRIBUTION")),
+		lowWhKM:     150, highWhKM: 220,
+	}
+	if style.tileURL != "" {
+		replace := strings.NewReplacer("{z}", "0", "{x}", "0", "{y}", "0")
+		parsed, err := url.Parse(replace.Replace(style.tileURL))
+		if err != nil || parsed.Hostname() == "" || parsed.User != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") ||
+			!strings.Contains(style.tileURL, "{z}") || !strings.Contains(style.tileURL, "{x}") || !strings.Contains(style.tileURL, "{y}") {
+			return mapStyle{}, fmt.Errorf("TRIP_MAP_TILE_URL must be an HTTP(S) XYZ template with {z}, {x}, and {y}")
+		}
+		if style.attribution == "" {
+			return mapStyle{}, fmt.Errorf("set TRIP_MAP_ATTRIBUTION to the tile provider's attribution")
+		}
+	}
+	for _, threshold := range []struct {
+		name  string
+		value *float64
+	}{{"TRIP_ENERGY_LOW_WH_KM", &style.lowWhKM}, {"TRIP_ENERGY_HIGH_WH_KM", &style.highWhKM}} {
+		if raw := strings.TrimSpace(os.Getenv(threshold.name)); raw != "" {
+			value, err := strconv.ParseFloat(raw, 64)
+			if err != nil || math.IsInf(value, 0) || math.IsNaN(value) || value <= 0 {
+				return mapStyle{}, fmt.Errorf("%s must be a finite positive number", threshold.name)
+			}
+			*threshold.value = value
+		}
+	}
+	if style.lowWhKM >= style.highWhKM {
+		return mapStyle{}, fmt.Errorf("TRIP_ENERGY_LOW_WH_KM must be below TRIP_ENERGY_HIGH_WH_KM")
+	}
+	return style, nil
+}

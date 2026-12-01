@@ -1,0 +1,39 @@
+services:
+  teslamate-message-push:
+    build: .
+    restart: unless-stopped
+    environment:
+      FEISHU_WEBHOOK_URL: ${FEISHU_WEBHOOK_URL:?Set FEISHU_WEBHOOK_URL in .env}
+      FEISHU_WEBHOOK_SECRET: ${FEISHU_WEBHOOK_SECRET:-}
+      FEISHU_APP_ID: ${FEISHU_APP_ID:-}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
+      MQTT_BROKER: ${MQTT_BROKER:-tcp://mosquitto:1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-}
+      MQTT_NAMESPACE: ${MQTT_NAMESPACE:-}
+      CAR_IDS: ${CAR_IDS:-}
+      EVENTS: ${EVENTS:-}
+      LOW_BATTERY_PERCENT: ${LOW_BATTERY_PERCENT:-20}
+      MQTT_POWER_UNIT: ${MQTT_POWER_UNIT:-kw}
+      TRIP_MAP_TILE_URL: ${TRIP_MAP_TILE_URL:-}
+      TRIP_MAP_ATTRIBUTION: ${TRIP_MAP_ATTRIBUTION:-}
+      TRIP_ENERGY_LOW_WH_KM: ${TRIP_ENERGY_LOW_WH_KM:-150}
+      TRIP_ENERGY_HIGH_WH_KM: ${TRIP_ENERGY_HIGH_WH_KM:-220}
+      TESLAMATE_DATABASE_URL: ${TESLAMATE_DATABASE_URL:-}
+      REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Asia/Shanghai}
+      DATA_DIR: /data
+      SENTRY_DRAIN_PERCENT: ${SENTRY_DRAIN_PERCENT:-2}
+      SENTRY_BATTERY_KWH: ${SENTRY_BATTERY_KWH:-}
+    volumes:
+      - usage-data:/data
+    networks:
+      - teslamate
+
+networks:
+  teslamate:
+    external: true
+    name: ${TESLAMATE_NETWORK:-teslamate_default}
+
+volumes:
+  usage-data:
