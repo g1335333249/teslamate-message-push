@@ -25,6 +25,8 @@ docker compose run --rm teslamate-message-push --test-feishu
 docker compose logs -f teslamate-message-push
 ```
 
+如果构建在 `go mod download` 阶段访问 `proxy.golang.org` 超时，可在 `.env` 设置 `GOPROXY=https://goproxy.cn`，然后重新运行 `docker compose up -d --build`。也可以单次执行 `GOPROXY=https://goproxy.cn docker compose up -d --build`。该变量只用于镜像构建。[Go 模块代理说明](https://go.dev/ref/mod#environment-variables)
+
 ## 启用行程地图
 
 1. 在与目标飞书群相同的租户创建自建应用，开通应用身份的「获取与上传图片或文件资源」权限（`im:resource`），并发布应用。在 `.env` 设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。群消息仍通过原有 Webhook 发送。[飞书图片上传接口](https://open.feishu.cn/document/server-docs/im-v1/image/create)

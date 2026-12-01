@@ -1,6 +1,9 @@
 services:
   teslamate-message-push:
-    build: .
+    build:
+      context: .
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
     restart: unless-stopped
     environment:
       FEISHU_WEBHOOK_URL: ${FEISHU_WEBHOOK_URL:?Set FEISHU_WEBHOOK_URL in .env}
