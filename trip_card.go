@@ -35,17 +35,13 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 		}
 	}
 	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(details)})
+	var placeNames <-chan [2]string
 	if style.amap != nil && route.first != nil && !requireImage {
 		last := route.last
 		if last == route.first {
 			last = nil
 		}
-		names := tripPlaceNames(ctx, style.amap, route.first, last, "", "")
-		places := "A 起点 · " + names[0]
-		if item.kind == driveEnd {
-			places += "\nB 终点 · " + names[1]
-		}
-		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(places)})
+		placeNames = startTripPlaceLookup(ctx, style.amap, route.first, last, "", "")
 	}
 
 	var imageKey, note string
@@ -67,6 +63,14 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 	}
 	if requireImage && imageKey == "" {
 		return fmt.Errorf("no Feishu image key for sample trip")
+	}
+	if placeNames != nil {
+		names := <-placeNames
+		places := "A 起点 · " + names[0]
+		if item.kind == driveEnd {
+			places += "\nB 终点 · " + names[1]
+		}
+		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(places)})
 	}
 	if imageKey != "" {
 		alt := "行程起点地图"

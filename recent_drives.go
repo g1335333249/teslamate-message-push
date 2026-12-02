@@ -242,10 +242,9 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 	if first == last {
 		last = nil
 	}
+	var placeNames <-chan [2]string
 	if d.origin != "" || d.destination != "" || first != nil {
-		names := tripPlaceNames(ctx, style.amap, first, last, d.origin, d.destination)
-		places := "A 起点 · " + names[0] + "\nB 终点 · " + names[1]
-		elements = append(elements, cardElement{Tag: "div", Text: plain(places)})
+		placeNames = startTripPlaceLookup(ctx, style.amap, first, last, d.origin, d.destination)
 	}
 
 	switch {
@@ -278,6 +277,11 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 	}
 	if buttons := routeMapButtons(first, last, style.amap); len(buttons) > 0 {
 		elements = append(elements, cardElement{Tag: "action", Actions: buttons})
+	}
+	if placeNames != nil {
+		names := <-placeNames
+		places := "A 起点 · " + names[0] + "\nB 终点 · " + names[1]
+		elements = append([]cardElement{{Tag: "div", Text: plain(places)}}, elements...)
 	}
 	return elements
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -117,9 +118,9 @@ func renderRoute(ctx context.Context, route tripMap, legs []energyLeg, style map
 	if style.amap != nil && gcj02(route.first.point) != route.first.point && (route.last == nil || gcj02(route.last.point) != route.last.point) {
 		amapView := viewport(route, amapProjection, 20)
 		base, rect, err := style.amap.staticMap(ctx, amapView)
-		if err != nil {
+		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("Amap road map unavailable: %v", err)
-		} else {
+		} else if err == nil {
 			xdraw.BiLinear.Scale(img, rect, base, base.Bounds(), draw.Src, nil)
 			view, attribution = amapView, "高德地图"
 		}

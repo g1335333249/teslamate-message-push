@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -68,6 +72,7 @@ func TestAmapProvidesRoadsAndFillsOnlyMissingPlaceNames(t *testing.T) {
 	road := color.RGBA{218, 221, 227, 255}
 	credit := color.RGBA{70, 90, 190, 255}
 	var lookups atomic.Int32
+	mapRequested := make(chan struct{})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v3/geocode/regeo", func(w http.ResponseWriter, r *http.Request) {
@@ -76,9 +81,15 @@ func TestAmapProvidesRoadsAndFillsOnlyMissingPlaceNames(t *testing.T) {
 		if q.Get("location") != mapLocation(gcj02(last.point)) || q.Get("location") == mapLocation(last.point) || q.Get("key") != "test-key" {
 			t.Errorf("geocoder received wrong coordinates or key: %v", q)
 		}
+		select {
+		case <-mapRequested:
+		case <-r.Context().Done():
+			return
+		}
 		fmt.Fprint(w, `{"status":"1","infocode":"10000","regeocode":{"formatted_address":"上海市黄浦区测试路18号"}}`)
 	})
 	mux.HandleFunc("GET /v3/staticmap", func(w http.ResponseWriter, r *http.Request) {
+		close(mapRequested)
 		q := r.URL.Query()
 		if q.Get("location") != mapLocation(view.center()) || q.Get("zoom") != "17" || q.Get("scale") != "1" || q.Get("key") != "test-key" {
 			t.Errorf("road map received wrong center, zoom, or key: %v", q)
@@ -144,5 +155,61 @@ func TestAmapProvidesRoadsAndFillsOnlyMissingPlaceNames(t *testing.T) {
 	}
 	if names := tripPlaceNames(t.Context(), nil, first, last, "", ""); names != [2]string{"暂无地点名称", "暂无地点名称"} {
 		t.Fatalf("coords leaked into the place labels: %v", names)
+	}
+}
+
+func TestAmapRetriesTransientAddressRequest(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			// Close the first connection without headers, as a brief network interruption would.
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			conn.Close()
+			return
+		}
+		fmt.Fprint(w, `{"status":"1","regeocode":{"formatted_address":"测试路18号"}}`)
+	}))
+	defer server.Close()
+	amap := &amapClient{baseURL: server.URL, key: "test-secret"}
+	address, err := amap.address(t.Context(), coordinate{lat: 31.226, lon: 121.468})
+	if err != nil || address != "测试路18号" || requests.Load() != 2 {
+		t.Fatalf("address retry failed: address=%q error=%v requests=%d", address, err, requests.Load())
+	}
+}
+
+func TestAmapDoesNotRetryKeyRejection(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, `{"status":"0","infocode":"10001"}`)
+	}))
+	defer server.Close()
+	amap := &amapClient{baseURL: server.URL, key: "test-secret"}
+	_, err := amap.address(t.Context(), coordinate{lat: 31.226, lon: 121.468})
+	if err == nil || err.Error() != "Amap returned API code 10001" || requests.Load() != 1 {
+		t.Fatalf("unexpected API rejection: %v, requests=%d", err, requests.Load())
+	}
+}
+
+func TestAmapTransportErrorsKeepLocationAndKeyPrivate(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		want  string
+		retry bool
+	}{
+		{context.DeadlineExceeded, "Amap request timed out", true},
+		{io.EOF, "Amap connection closed before the response completed", true},
+		{&net.DNSError{Name: "sensitive-resolver-name", IsNotFound: true}, "Amap DNS lookup failed", false},
+		{&tls.CertificateVerificationError{Err: fmt.Errorf("private certificate detail")}, "Amap TLS certificate validation failed", false},
+	} {
+		wrapped := &url.Error{Op: "Get", URL: "https://example.invalid/?key=test-secret&location=121.468,31.226", Err: tc.err}
+		retry, err := amapTransportError(wrapped)
+		if retry != tc.retry || err.Error() != tc.want {
+			t.Errorf("wrong error category: retry=%t error=%v", retry, err)
+		}
 	}
 }

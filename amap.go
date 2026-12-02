@@ -3,23 +3,31 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/qichengzx/coordtransform"
 )
 
 const amapBaseURL = "https://restapi.amap.com"
+
+var amapHTTPClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 type amapClient struct {
 	baseURL string
@@ -58,8 +66,8 @@ func tripPlaceNames(ctx context.Context, amap *amapClient, first, last *gpsFix, 
 		go func() {
 			defer lookups.Done()
 			address, err := amap.address(ctx, fix.point)
-			if err != nil {
-				log.Printf("Amap place name unavailable: %v", err)
+			if err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("Amap place name unavailable (%s): %v", [2]string{"start", "end"}[i], err)
 			} else if address != "" {
 				names[i] = address
 			}
@@ -69,6 +77,12 @@ func tripPlaceNames(ctx context.Context, amap *amapClient, first, last *gpsFix, 
 	return names
 }
 
+func startTripPlaceLookup(ctx context.Context, amap *amapClient, first, last *gpsFix, origin, destination string) <-chan [2]string {
+	result := make(chan [2]string, 1)
+	go func() { result <- tripPlaceNames(ctx, amap, first, last, origin, destination) }()
+	return result
+}
+
 func (a *amapClient) get(ctx context.Context, path string, params url.Values) ([]byte, error) {
 	params.Set("key", a.key)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.baseURL+path+"?"+params.Encode(), nil)
@@ -76,20 +90,87 @@ func (a *amapClient) get(ctx context.Context, path string, params url.Values) ([
 		return nil, fmt.Errorf("invalid Amap request")
 	}
 	req.Header.Set("User-Agent", "TeslaMate-Message-Push")
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := client.Do(req)
+	const attemptTimeout = 3 * time.Second
+	const retryDelay = 200 * time.Millisecond
+	for attempt := 1; ; attempt++ {
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		body, retry, err := fetchAmap(req.WithContext(attemptCtx))
+		cancel()
+		if err == nil || !retry {
+			return body, err
+		}
+		if attempt == 2 {
+			return nil, fmt.Errorf("%w after %d attempts", err, attempt)
+		}
+		timer := time.NewTimer(retryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return nil, context.Canceled
+			}
+			return nil, err
+		case <-timer.C:
+		}
+	}
+}
+
+func fetchAmap(req *http.Request) ([]byte, bool, error) {
+	res, err := amapHTTPClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("Amap request failed")
+		retry, failure := amapTransportError(err)
+		return nil, retry, failure
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Amap returned HTTP %d", res.StatusCode)
+		return nil, res.StatusCode >= 500 && res.Header.Get("Retry-After") == "", fmt.Errorf("Amap returned HTTP %d", res.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(res.Body, 5<<20))
+	body, err := io.ReadAll(io.LimitReader(res.Body, 5<<20))
+	if err != nil {
+		retry, failure := amapTransportError(err)
+		return nil, retry, failure
+	}
+	return body, false, nil
+}
+
+func amapTransportError(err error) (retry bool, failure error) {
+	// HTTP transport errors contain the full query URL. Describe only the
+	// failure category so neither the API key nor coordinates reach the logs.
+	var dns *net.DNSError
+	var network net.Error
+	var certificate *tls.CertificateVerificationError
+	var tlsHeader tls.RecordHeaderError
+	var request *url.Error
+	if errors.As(err, &request) {
+		err = request.Err
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return false, context.Canceled
+	case errors.As(err, &dns):
+		if dns.IsTimeout {
+			return true, errors.New("Amap DNS lookup timed out")
+		}
+		return !dns.IsNotFound, errors.New("Amap DNS lookup failed")
+	case errors.As(err, &certificate):
+		return false, errors.New("Amap TLS certificate validation failed")
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return true, errors.New("Amap request timed out")
+	case errors.As(err, &tlsHeader), strings.Contains(err.Error(), "tls:"):
+		return false, errors.New("Amap TLS handshake failed")
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return true, errors.New("Amap connection refused")
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+		return true, errors.New("Amap network unreachable")
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return true, errors.New("Amap connection closed before the response completed")
+	default:
+		return true, errors.New("Amap transport failed")
+	}
 }
 
 func (a *amapClient) address(ctx context.Context, p coordinate) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	raw, err := a.get(ctx, "/v3/geocode/regeo", url.Values{
 		"location": {mapLocation(gcj02(p))}, "extensions": {"base"}, "radius": {"100"},
