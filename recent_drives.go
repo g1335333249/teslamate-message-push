@@ -1,0 +1,291 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/lib/pq"
+)
+
+type historicalDrive struct {
+	id, carID                  int
+	carName                    string
+	start, end                 time.Time
+	distance, energy           sql.NullFloat64
+	startAddress, endAddress   sql.NullInt64
+	startGeofence, endGeofence sql.NullInt64
+	origin, destination        string
+	route                      tripMap
+}
+
+func readRecentDrives(ctx context.Context, db *sql.DB, selected map[int]bool) ([]historicalDrive, error) {
+	rows, err := db.QueryContext(ctx, `
+SELECT d.id, c.id, coalesce(c.name, ''), d.start_date, d.end_date, d.distance,
+       `+completedDriveEnergySQL+`,
+       d.start_address_id, d.end_address_id, d.start_geofence_id, d.end_geofence_id
+FROM drives d JOIN cars c ON c.id = d.car_id
+CROSS JOIN (SELECT coalesce((SELECT preferred_range::text FROM settings LIMIT 1), 'rated') AS range_kind) b
+WHERE d.end_date IS NOT NULL AND ($1::int[] IS NULL OR c.id = ANY($1))
+ORDER BY d.end_date DESC, d.id DESC
+LIMIT 3`, sqlIDs(selected))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var drives []historicalDrive
+	for rows.Next() {
+		var d historicalDrive
+		if err := rows.Scan(&d.id, &d.carID, &d.carName, &d.start, &d.end, &d.distance, &d.energy,
+			&d.startAddress, &d.endAddress, &d.startGeofence, &d.endGeofence); err != nil {
+			return nil, err
+		}
+		drives = append(drives, d)
+	}
+	return drives, rows.Err()
+}
+
+func loadDriveTraces(ctx context.Context, db *sql.DB, drives []historicalDrive) error {
+	ids := make(pq.Int64Array, 0, len(drives))
+	traces := make(map[int]*trip, len(drives))
+	for _, drive := range drives {
+		ids = append(ids, int64(drive.id))
+		traces[drive.id] = &trip{started: drive.start, ended: drive.end}
+	}
+	// Some TeslaMate records reference end points with no drive_id of their own.
+	rows, err := db.QueryContext(ctx, `
+SELECT d.id, p.date, p.latitude, p.longitude, p.power::text
+FROM drives d
+CROSS JOIN LATERAL (
+  SELECT id, date, latitude, longitude, power
+  FROM positions WHERE drive_id = d.id
+  UNION ALL
+  SELECT id, date, latitude, longitude, power
+  FROM positions WHERE id IN (d.start_position_id, d.end_position_id) AND drive_id IS DISTINCT FROM d.id
+) p
+WHERE d.id = ANY($1::int[])
+ORDER BY d.id, p.date, p.id`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int
+		var at sql.NullTime
+		var lat, lon sql.NullFloat64
+		var power sql.NullString
+		if err := rows.Scan(&id, &at, &lat, &lon, &power); err != nil {
+			return err
+		}
+		trace := traces[id]
+		if !at.Valid || !lat.Valid || !lon.Valid || !(math.Abs(lat.Float64) <= 90 && math.Abs(lon.Float64) <= 180) {
+			trace.breakTrace()
+			continue
+		}
+		trace.location(coordinate{lat.Float64, lon.Float64}, at.Time)
+		trace.power(power.String, 1, at.Time)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range drives {
+		trace := traces[drives[i].id]
+		drives[i].route = tripMap{started: trace.started, ended: trace.ended, first: trace.first, last: trace.last, legs: trace.legs, gaps: trace.gaps}
+	}
+	return nil
+}
+
+func loadDrivePlaceNames(ctx context.Context, db *sql.DB, drives []historicalDrive) {
+	var fenceIDs, addressIDs pq.Int64Array
+	for _, d := range drives {
+		for _, id := range []sql.NullInt64{d.startGeofence, d.endGeofence} {
+			if id.Valid {
+				fenceIDs = append(fenceIDs, id.Int64)
+			}
+		}
+		for _, id := range []sql.NullInt64{d.startAddress, d.endAddress} {
+			if id.Valid {
+				addressIDs = append(addressIDs, id.Int64)
+			}
+		}
+	}
+	fences := readDrivePlaceNames(ctx, db, fenceIDs, `SELECT id, coalesce(name, '') FROM geofences WHERE id = ANY($1::int[])`)
+	addresses := readDrivePlaceNames(ctx, db, addressIDs, `
+SELECT id, concat_ws(', ', coalesce(nullif(trim(name), ''), nullif(concat_ws(' ', road, house_number), '')),
+                          coalesce(nullif(trim(city), ''), nullif(trim(neighbourhood), '')))
+FROM addresses WHERE id = ANY($1::int[])`)
+	for i := range drives {
+		d := &drives[i]
+		d.origin = fences[d.startGeofence.Int64]
+		if d.origin == "" {
+			d.origin = addresses[d.startAddress.Int64]
+		}
+		d.destination = fences[d.endGeofence.Int64]
+		if d.destination == "" {
+			d.destination = addresses[d.endAddress.Int64]
+		}
+	}
+}
+
+func readDrivePlaceNames(ctx context.Context, db *sql.DB, ids pq.Int64Array, query string) map[int64]string {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, query, ids)
+	if err != nil {
+		var pg *pq.Error
+		if !errors.As(err, &pg) || (pg.Code != "42501" && pg.Code != "42P01") {
+			log.Printf("read history location names: %v", err)
+		}
+		return nil
+	}
+	defer rows.Close()
+	names := make(map[int64]string, len(ids))
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			log.Printf("read history location name: %v", err)
+			return names
+		}
+		names[id] = strings.Join(strings.Fields(name), " ")
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("read history location names: %v", err)
+	}
+	return names
+}
+
+func appendRecentDrives(ctx context.Context, card *feishuCard, db *sql.DB, selected map[int]bool, zone *time.Location, style mapStyle, app *feishuImages) error {
+	queryCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
+	defer cancel()
+	drives, err := readRecentDrives(queryCtx, db, selected)
+	if err != nil {
+		return err
+	}
+	if len(drives) == 0 {
+		card.Elements = append(card.Elements, cardNote("暂无已结束的行程。"))
+		return nil
+	}
+	if err := loadDriveTraces(queryCtx, db, drives); err != nil {
+		log.Printf("read history route points: %v", err)
+	}
+	loadDrivePlaceNames(queryCtx, db, drives)
+	cancel()
+
+	zoneName := zone.String()
+	if zoneName == "Asia/Shanghai" {
+		zoneName = "北京时间"
+	}
+	card.Elements = append(card.Elements, cardNote(fmt.Sprintf("最近 %d 条已结束的行程 · %s", len(drives), zoneName)))
+	for i, drive := range drives {
+		if i > 0 {
+			card.Elements = append(card.Elements, cardElement{Tag: "hr"})
+		}
+		card.Elements = append(card.Elements, historicalDriveMetrics(drive, zone)...)
+		mapCtx, stopMap := context.WithTimeout(ctx, 6*time.Second)
+		card.Elements = append(card.Elements, historicalRouteElements(mapCtx, drive, style, app)...)
+		stopMap()
+	}
+	card.Elements = append(card.Elements, cardNote("净耗电按 TeslaMate 的续航差和车辆效率估算。平均速度按行驶里程与行程耗时计算。"))
+	return nil
+}
+
+func historicalDriveMetrics(d historicalDrive, zone *time.Location) []cardElement {
+	start, end := d.start.In(zone), d.end.In(zone)
+	duration := end.Sub(start)
+	elapsed, distance, speed, energy := "暂无数据", "暂无数据", "暂无数据", "暂无数据"
+	efficiency := "平均能耗暂无数据"
+	if duration > 0 {
+		seconds := int(duration / time.Second)
+		switch {
+		case duration < time.Second:
+			elapsed = "不足 1 秒"
+		case seconds < 60:
+			elapsed = fmt.Sprintf("%d 秒", seconds)
+		default:
+			elapsed = formatDurationMinutes(seconds / 60)
+			if seconds%60 != 0 {
+				elapsed += fmt.Sprintf(" %d 秒", seconds%60)
+			}
+		}
+	}
+	hasDistance := d.distance.Valid && d.distance.Float64 >= 0 && !math.IsInf(d.distance.Float64, 0)
+	if hasDistance {
+		distance = fmt.Sprintf("%.2f km", d.distance.Float64)
+		if duration > 0 {
+			speed = fmt.Sprintf("%.1f km/h", d.distance.Float64/duration.Hours())
+		}
+	}
+	if d.energy.Valid && !math.IsNaN(d.energy.Float64) && !math.IsInf(d.energy.Float64, 0) {
+		energy = fmt.Sprintf("约 %.2f kWh", d.energy.Float64)
+		if hasDistance && d.distance.Float64 > 0 {
+			efficiency = fmt.Sprintf("平均能耗 **%.0f Wh/km**", d.energy.Float64*1000/d.distance.Float64)
+		}
+	}
+	return []cardElement{
+		{Tag: "div", Text: plain(displayCar(d.carID, d.carName))},
+		metricRow(metricColumn("开始时间", start.Format("15:04:05"), start.Format("2006-01-02")),
+			metricColumn("结束时间", end.Format("15:04:05"), end.Format("2006-01-02"))),
+		metricRow(metricColumn("行程耗时", elapsed, ""), metricColumn("行驶里程", distance, "")),
+		metricRow(metricColumn("平均速度", speed, ""), metricColumn("行驶净耗电", energy, efficiency)),
+	}
+}
+
+func historicalRouteElements(ctx context.Context, d historicalDrive, style mapStyle, app *feishuImages) (elements []cardElement) {
+	first, last := d.route.first, d.route.last
+	if first == last {
+		last = nil
+	}
+	endpoint := func(name string, fix *gpsFix) string {
+		if name != "" {
+			return name
+		}
+		if fix != nil {
+			return fmt.Sprintf("%.5f, %.5f", fix.point.lat, fix.point.lon)
+		}
+		return "暂无定位"
+	}
+	if d.origin != "" || d.destination != "" || first != nil {
+		places := "A 起点 · " + endpoint(d.origin, first) + "\nB 终点 · " + endpoint(d.destination, last)
+		elements = append(elements, cardElement{Tag: "div", Text: plain(places)})
+	}
+
+	switch {
+	case first == nil:
+		elements = append(elements, cardNote("暂无可用的历史 GPS 轨迹。"))
+	case app == nil:
+		elements = append(elements, cardNote("已记录起终点位置。飞书地图图片需要应用的图片上传权限。"))
+	default:
+		legs, _ := d.route.energyLegs(style.lowWhKM, style.highWhKM)
+		imageKey, attribution, err := app.uploadRoute(ctx, d.route, legs, style)
+		if err != nil {
+			log.Printf("history map unavailable for drive %d: %v", d.id, err)
+			elements = append(elements, cardNote("路线图片暂时无法上传。"))
+		} else {
+			elements = append(elements, cardElement{Tag: "img", Image: imageKey, Alt: plain("行程起终点与 GPS 路线"), Mode: "fit_horizontal", Preview: true})
+			switch {
+			case len(legs) == 0:
+				attribution += " · 轨迹点不足，仅标出已记录位置"
+			case d.route.gaps > 0:
+				attribution += " · 定位间断处留空"
+			}
+			elements = append(elements, cardNote(attribution))
+			for _, leg := range legs {
+				if leg.band != energyMissing {
+					elements = append(elements, cardNote(routeEnergyLegend(style)))
+					break
+				}
+			}
+		}
+	}
+	if buttons := routeMapButtons(first, last); len(buttons) > 0 {
+		elements = append(elements, cardElement{Tag: "action", Actions: buttons})
+	}
+	return elements
+}

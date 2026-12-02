@@ -121,9 +121,9 @@ func serveBotCommands(ctx context.Context, cfg config, app *feishuImages, db *sq
 		case <-ctx.Done():
 			return
 		case cmd := <-requests:
-			callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			card := vehicleQueryCard(callCtx, cmd, cfg, db, snapshots, time.Now().In(cfg.reportZone))
-			if err := reply.replyCard(callCtx, cmd.messageID, card); err != nil && ctx.Err() == nil {
+			card := vehicleQueryCard(ctx, cmd, cfg, db, reply, snapshots, time.Now().In(cfg.reportZone))
+			replyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			if err := reply.replyCard(replyCtx, cmd.messageID, card); err != nil && ctx.Err() == nil {
 				log.Printf("Feishu query reply failed: %v", err)
 			}
 			cancel()
@@ -167,7 +167,7 @@ func (f *feishuImages) replyCard(ctx context.Context, messageID string, card fei
 	return fmt.Errorf("Feishu reply authorization failed")
 }
 
-func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.DB, snapshots func() ([]vehicleSnapshot, bool), now time.Time) feishuCard {
+func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.DB, app *feishuImages, snapshots func() ([]vehicleSnapshot, bool), now time.Time) feishuCard {
 	selected := cfg.carIDs
 	card := newTeslaMateCard(cmd.name, "blue")
 	if cmd.carID != 0 {
@@ -210,13 +210,13 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 		card.Elements = append(card.Elements, cardNote("配置 TeslaMate PostgreSQL 后可查询历史行程和充电费用。"))
 		return card
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	var err error
 	switch cmd.name {
 	case "最近行程":
-		err = appendRecentDrives(queryCtx, &card, db, selected, now.Location())
+		err = appendRecentDrives(ctx, &card, db, selected, now.Location(), cfg.mapStyle, app)
 	case "本月电费":
+		queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
 		start := midnight(now).AddDate(0, 0, 1-now.Day())
 		card.Elements = append(card.Elements, cardNote(start.Format("2006-01-02 15:04")+" → "+now.Format("01-02 15:04")))
 		var groups map[int][]chargeGroup
@@ -266,37 +266,4 @@ func displayCar(id int, name string) string {
 		return fmt.Sprintf("车辆 #%d", id)
 	}
 	return fmt.Sprintf("%s · #%d", name, id)
-}
-
-func appendRecentDrives(ctx context.Context, card *feishuCard, db *sql.DB, selected map[int]bool, zone *time.Location) error {
-	rows, err := db.QueryContext(ctx, `
-SELECT c.id, coalesce(c.name, ''), d.start_date, d.end_date, d.distance
-FROM drives d JOIN cars c ON c.id = d.car_id
-WHERE d.end_date IS NOT NULL AND ($1::int[] IS NULL OR c.id = ANY($1))
-ORDER BY d.end_date DESC, d.id DESC
-LIMIT 3`, sqlIDs(selected))
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		var name string
-		var start, end time.Time
-		var distance sql.NullFloat64
-		if err := rows.Scan(&id, &name, &start, &end, &distance); err != nil {
-			return err
-		}
-		km := "暂无里程"
-		if distance.Valid && distance.Float64 >= 0 {
-			km = fmt.Sprintf("%.2f km", distance.Float64)
-		}
-		description := fmt.Sprintf("%s · %s · %s · %s", displayCar(id, name),
-			end.In(zone).Format("01-02 15:04"), km, formatDurationMinutes(int(end.Sub(start).Round(time.Minute)/time.Minute)))
-		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(description)})
-	}
-	if len(card.Elements) == 0 && rows.Err() == nil {
-		card.Elements = append(card.Elements, cardNote("暂无已结束的行程。"))
-	}
-	return rows.Err()
 }

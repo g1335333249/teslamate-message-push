@@ -114,6 +114,11 @@ LIMIT 1`, carID, summary.end.UTC(), started).Scan(&from, &to, &added, &cost, &se
 	return nil
 }
 
+const completedDriveEnergySQL = `CASE WHEN c.efficiency > 0 THEN c.efficiency *
+    CASE WHEN b.range_kind = 'ideal' THEN d.start_ideal_range_km - d.end_ideal_range_km
+         ELSE d.start_rated_range_km - d.end_rated_range_km END
+  END`
+
 // TeslaMate stores its timestamps in UTC. Completed sessions use stored totals;
 // for ongoing sessions only data observed up through the window end is available.
 const usageSQL = `
@@ -128,16 +133,10 @@ WITH bounds AS (
   SELECT d.car_id, d.start_date AS starts, coalesce(d.end_date, last_position.date) AS ends,
          CASE WHEN d.end_date IS NULL
               THEN last_position.odometer - first_position.odometer ELSE d.distance END AS km,
-         CASE WHEN c.efficiency > 0 THEN c.efficiency *
-           CASE WHEN b.range_kind = 'ideal' THEN
-             CASE WHEN d.end_date IS NULL
-                  THEN first_position.ideal_battery_range_km - last_position.ideal_battery_range_km
-                  ELSE d.start_ideal_range_km - d.end_ideal_range_km END
-           ELSE
-             CASE WHEN d.end_date IS NULL
-                  THEN first_position.rated_battery_range_km - last_position.rated_battery_range_km
-                  ELSE d.start_rated_range_km - d.end_rated_range_km END
-           END
+         CASE WHEN d.end_date IS NOT NULL THEN ` + completedDriveEnergySQL + `
+           WHEN c.efficiency > 0 THEN c.efficiency *
+             CASE WHEN b.range_kind = 'ideal' THEN first_position.ideal_battery_range_km - last_position.ideal_battery_range_km
+                  ELSE first_position.rated_battery_range_km - last_position.rated_battery_range_km END
          END AS kwh
   FROM drives d
   JOIN selected_cars c ON c.id = d.car_id
