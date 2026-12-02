@@ -23,9 +23,17 @@ func main() {
 	testTripCard := flag.Bool("test-trip-card", false, "send a sample route map card to the configured Feishu group")
 	testReportCard := flag.Bool("test-report-card", false, "send a sample usage report card to the configured Feishu group")
 	testSentryCard := flag.Bool("test-sentry-card", false, "send a sample Sentry drain card to the configured Feishu group")
+	healthCheck := flag.Bool("healthcheck", false, "check the running service health endpoint")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *healthCheck {
+		if err := checkHealth(ctx, strings.TrimSpace(os.Getenv("HEALTH_LISTEN"))); err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := start(ctx, *testFeishu, *testTripCard, *testReportCard, *testSentryCard); err != nil {
 		log.Print(err)
 		os.Exit(1)
@@ -87,13 +95,23 @@ func start(ctx context.Context, testFeishu, testTripCard, testReportCard, testSe
 func run(ctx context.Context, cfg config, destination feishu) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if cfg.reportZone == nil {
+		cfg.reportZone = time.Local
+	}
+	if len(cfg.commandChats) > 0 && destination.images == nil {
+		return fmt.Errorf("FEISHU_COMMAND_CHAT_IDS requires FEISHU_APP_ID and FEISHU_APP_SECRET")
+	}
+	health := &healthMonitor{delay: cfg.healthDelay, items: make(map[string]healthFault)}
+	health.observe(healthMQTT, false, time.Now())
 	var background sync.WaitGroup
 	var trackerMu sync.Mutex
 	reportsEnabled := cfg.postgres != ""
 	sentryEnabled := cfg.eventEnabled(sentryEnergy)
+	standbyEnabled := cfg.eventEnabled(standbyDrain)
 	trackSentry := reportsEnabled || sentryEnabled
+	trackStandby := reportsEnabled || standbyEnabled
 	var store *usageStore
-	if trackSentry {
+	if trackSentry || trackStandby || cfg.quiet.digestEnabled() {
 		var err error
 		store, err = openUsageStore(cfg.dataDir)
 		if err != nil {
@@ -119,6 +137,27 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		if err != nil {
 			return err
 		}
+		health.observe(healthDB, false, time.Now())
+	}
+	if cfg.healthListen != "" {
+		server, err := startHealthServer(cfg.healthListen, health)
+		if err != nil {
+			return err
+		}
+		defer server.Close()
+	}
+	if db != nil || cfg.healthDelay > 0 {
+		healthDestination := cfg.healthWebhook
+		if healthDestination.webhook == "" {
+			healthDestination = destination
+		}
+		background.Add(1)
+		go func() {
+			defer background.Done()
+			runHealthMonitor(ctx, health, db, healthDestination, cfg.reportZone)
+		}()
+	}
+	if reportsEnabled || cfg.quiet.digestEnabled() {
 		activated, err := store.activateReports(cfg.reportZone.String(), midnight(time.Now().In(cfg.reportZone)))
 		if err != nil {
 			return fmt.Errorf("initialize usage reports: %w", err)
@@ -126,9 +165,9 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		background.Add(1)
 		go func() {
 			defer background.Done()
-			runUsageReports(ctx, cfg, store, db, destination, activated)
+			runUsageReports(ctx, cfg, store, db, destination, activated, health)
 		}()
-		log.Printf("usage reports scheduled at 10:00 in %s", cfg.reportZone)
+		log.Printf("daily summaries scheduled at 10:00 in %s", cfg.reportZone)
 	}
 	pending := make(chan event, 128)
 	background.Add(1)
@@ -153,6 +192,15 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 					} else if !cfg.eventEnabled(chargeEnd) {
 						continue
 					}
+				}
+				switch cfg.quiet.action(item.kind, item.carID, item.observedAt.In(cfg.reportZone)) {
+				case "digest":
+					if err := store.recordQuiet(item); err != nil {
+						log.Printf("save quiet event for car %d: %v", item.carID, err)
+					}
+					continue
+				case "mute":
+					continue
 				}
 				if err := destination.sendEvent(ctx, item, cfg.mapStyle); err != nil && ctx.Err() == nil {
 					log.Printf("delivery failed for car %d (%s): %v", item.carID, item.kind, err)
@@ -187,7 +235,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		tracker.geofences = cfg.geofences
 		fields = append(fields, "geofence")
 	}
-	if trackSentry {
+	if trackSentry || trackStandby {
 		fields = append(fields, "sentry_mode")
 	}
 	if trackTrips {
@@ -195,6 +243,22 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		if destination.images == nil {
 			log.Print("trip-map uploads require FEISHU_APP_ID and FEISHU_APP_SECRET")
 		}
+	}
+	if len(cfg.commandChats) > 0 {
+		snapshots := func() ([]vehicleSnapshot, bool) {
+			trackerMu.Lock()
+			defer trackerMu.Unlock()
+			vehicles := make([]vehicleSnapshot, 0, len(tracker.cars))
+			for _, car := range tracker.cars {
+				vehicles = append(vehicles, vehicleSnapshot{car.id, car.name, car.state, car.battery, car.batteryAt})
+			}
+			return vehicles, health.healthy(healthMQTT)
+		}
+		background.Add(1)
+		go func() {
+			defer background.Done()
+			serveBotCommands(ctx, cfg, destination.images, db, snapshots)
+		}()
 	}
 	subscriptions := make(map[string]byte)
 	for _, field := range fields {
@@ -209,12 +273,14 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	if clientID == "" {
 		clientID = "tm-push-" + rand.Text()[:12]
 	}
-	sentryWatches := make(map[int]*sentryWatch)
+	type drainWatches struct{ sentry, standby sentryWatch }
+	parkingWatches := make(map[int]*drainWatches)
 	dispatch := func(items []event) {
 		for _, item := range items {
 			if !cfg.eventEnabled(item.kind) && !(item.charge != nil && cfg.eventEnabled(chargeInterrupted)) {
 				continue
 			}
+			item.observedAt = time.Now()
 			select {
 			case pending <- item:
 			default:
@@ -222,7 +288,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			}
 		}
 	}
-	if trackTrips || trackSentry || trackCharges || trackParking || trackTires {
+	if trackTrips || trackSentry || trackStandby || trackCharges || trackParking || trackTires {
 		background.Add(1)
 		go func() {
 			defer background.Done()
@@ -238,15 +304,25 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 					for _, car := range tracker.cars {
 						dispatch(car.notices(now))
 					}
-					for carID, watch := range sentryWatches {
-						alert, err := watch.commit(now, store, carID, cfg.sentryThreshold)
-						if err != nil {
-							log.Printf("save sentry drain for car %d: %v", carID, err)
-						}
-						if alert != nil && sentryEnabled {
-							alert.capacity = cfg.sentryCapacity[carID]
-							car := tracker.cars[carID]
-							dispatch([]event{{kind: sentryEnergy, carID: carID, carName: car.name, sentry: alert}})
+					for carID, watch := range parkingWatches {
+						for _, check := range []struct {
+							watch     *sentryWatch
+							kind      string
+							threshold int
+							enabled   bool
+						}{
+							{&watch.sentry, sentryEnergy, cfg.sentryThreshold, sentryEnabled},
+							{&watch.standby, standbyDrain, cfg.standbyThreshold, standbyEnabled},
+						} {
+							alert, err := check.watch.commit(now, store, carID, check.threshold)
+							if err != nil {
+								log.Printf("save parking drain for car %d (%s): %v", carID, check.kind, err)
+							}
+							if alert != nil && check.enabled {
+								alert.capacity = cfg.sentryCapacity[carID]
+								car := tracker.cars[carID]
+								dispatch([]event{{kind: check.kind, carID: carID, carName: car.name, sentry: alert}})
+							}
 						}
 					}
 					trackerMu.Unlock()
@@ -264,8 +340,9 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		case mqtt.ConnectionNotificationFailed:
 			log.Printf("MQTT connection failed: %v", detail.Reason)
 		case mqtt.ConnectionNotificationLost:
+			health.observe(healthMQTT, false, time.Now())
 			trackerMu.Lock()
-			clear(sentryWatches)
+			clear(parkingWatches)
 			for _, car := range tracker.cars {
 				car.parking = parkingWatch{notified: car.parking.notified}
 				car.charge = chargeWatch{}
@@ -287,6 +364,9 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			}
 			return
 		}
+		if client.IsConnectionOpen() {
+			health.observe(healthMQTT, true, time.Now())
+		}
 		log.Printf("subscribed to %d TeslaMate MQTT filters", len(subscriptions))
 	})
 	opts.SetDefaultPublishHandler(func(_ mqtt.Client, msg mqtt.Message) {
@@ -306,13 +386,18 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		}
 		now, value, retained := time.Now(), string(msg.Payload()), msg.Retained()
 		dispatch(tracker.apply(carID, field, value, retained, now))
-		if trackSentry && (field == "state" || field == "sentry_mode" || field == "battery_level") {
-			watch := sentryWatches[carID]
+		if (trackSentry || trackStandby) && (field == "state" || field == "sentry_mode" || field == "battery_level") {
+			watch := parkingWatches[carID]
 			if watch == nil {
-				watch = &sentryWatch{}
-				sentryWatches[carID] = watch
+				watch = &drainWatches{standby: sentryWatch{standby: true, minAge: cfg.standbyMinAge}}
+				parkingWatches[carID] = watch
 			}
-			watch.apply(field, strings.TrimSpace(value), retained, now)
+			if trackSentry {
+				watch.sentry.apply(field, strings.TrimSpace(value), retained, now)
+			}
+			if trackStandby {
+				watch.standby.apply(field, strings.TrimSpace(value), retained, now)
+			}
 		}
 	})
 

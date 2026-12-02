@@ -19,6 +19,8 @@ type vehicleUsage struct {
 	chargedKWh                                          float64
 	costCharges                                         int
 	chargeCost                                          float64
+	standbyPoints                                       int
+	chargingKinds                                       []chargeGroup
 }
 
 func openTeslaMateDB(dsn string) (*sql.DB, error) {
@@ -34,10 +36,6 @@ func openTeslaMateDB(dsn string) (*sql.DB, error) {
 }
 
 func readVehicleUsage(ctx context.Context, db *sql.DB, window reportWindow, selected map[int]bool) ([]vehicleUsage, error) {
-	var ids []int64
-	for id := range selected {
-		ids = append(ids, int64(id))
-	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -46,7 +44,7 @@ func readVehicleUsage(ctx context.Context, db *sql.DB, window reportWindow, sele
 	if _, err := tx.ExecContext(ctx, "SET LOCAL TIME ZONE 'UTC'"); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, usageSQL, window.start.UTC(), window.end.UTC(), pq.Array(ids))
+	rows, err := tx.QueryContext(ctx, usageSQL, window.start.UTC(), window.end.UTC(), sqlIDs(selected))
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +63,14 @@ func readVehicleUsage(ctx context.Context, db *sql.DB, window reportWindow, sele
 		return nil, err
 	}
 	return results, tx.Commit()
+}
+
+func sqlIDs(selected map[int]bool) pq.Int64Array {
+	var ids pq.Int64Array
+	for id := range selected {
+		ids = append(ids, int64(id))
+	}
+	return ids
 }
 
 func addChargeDetails(ctx context.Context, db *sql.DB, carID int, summary *chargeSummary) error {

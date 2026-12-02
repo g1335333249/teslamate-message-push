@@ -44,7 +44,7 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 	if len(rows) == 0 {
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("未找到所选车辆。")})
 	}
-	var showAllocationNote, showSentryNote, showCostNote bool
+	var showAllocationNote, showSentryNote, showCostNote, showChargeGroups bool
 	for i, row := range rows {
 		if i > 0 {
 			card.Elements = append(card.Elements, cardElement{Tag: "hr"})
@@ -56,18 +56,25 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(name)})
 
 		points := sentry[row.id]
-		if row.drives == 0 && row.charges == 0 && points == 0 {
-			card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("本期暂无行驶、充电或哨兵掉电记录。")})
+		if row.drives == 0 && row.charges == 0 && points == 0 && row.standbyPoints == 0 {
+			card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("本期暂无行驶、充电或停车掉电记录。")})
 		}
 		if row.drives > 0 {
 			card.Elements = append(card.Elements, usageDrivingMetrics(row))
 		}
-		if row.charges > 0 || points > 0 {
+		if row.charges > 0 || points > 0 || row.standbyPoints > 0 {
 			card.Elements = append(card.Elements, usageParkingMetrics(row, points, capacity[row.id]))
+		}
+		if row.standbyPoints > 0 {
+			card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: fmt.Sprintf("哨兵关闭停车掉电　**%d 个百分点**", row.standbyPoints)})
 		}
 		if w.kind != daily && row.costCharges > 0 {
 			card.Elements = append(card.Elements, usageCostMetrics(row))
 			showCostNote = true
+		}
+		if len(row.chargingKinds) > 0 {
+			appendChargeGroups(&card, row.chargingKinds)
+			showChargeGroups = true
 		}
 		if comparison != nil {
 			if previous, ok := comparison.vehicles[row.id]; ok {
@@ -88,6 +95,9 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 	}
 	if showCostNote {
 		notes = append(notes, "费用沿用 TeslaMate 记录的币种。每百公里充电费按本期充电支出和行驶里程计算。")
+	}
+	if showChargeGroups {
+		notes = append(notes, "分类统计已结束的充电。均价只计入同时有费用和用电量的记录，金额沿用 TeslaMate 记录的币种。")
 	}
 	if len(notes) > 0 {
 		card.Elements = append(card.Elements, cardNote(strings.Join(notes, " ")))
@@ -201,6 +211,11 @@ func sampleUsageReport(now time.Time) feishuCard {
 		distanceKM: 386.42, drivingSeconds: (11*60 + 28) * 60,
 		drivingKWh: 61.52, energyDistanceKM: 386.42, energyWithDistanceKWh: 61.52,
 		charges: 3, energyCharges: 3, chargedKWh: 48.2, costCharges: 3, chargeCost: 53.4,
+		standbyPoints: 4,
+		chargingKinds: []chargeGroup{
+			{category: "home", sessions: 2, metered: 2, priced: 2, paired: 2, added: 30.2, cost: 21, delta: 3, pricedKWh: 33.2, matchedCost: 21},
+			{category: "supercharger", sessions: 1, metered: 1, priced: 1, added: 18, cost: 32.4, pricedKWh: 18, matchedCost: 32.4},
+		},
 	}
 	previous := vehicleUsage{id: 1, drives: 24, energyDrives: 24, distanceDrives: 24,
 		distanceKM: 338.22, energyDistanceKM: 338.22, energyWithDistanceKWh: 59.19}

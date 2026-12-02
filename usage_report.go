@@ -75,15 +75,20 @@ func (w reportWindow) previous() reportWindow {
 // Wait a few seconds for MQTT events observed just before the window closed.
 const reportGrace = 3 * time.Second
 
-func runUsageReports(ctx context.Context, cfg config, store *usageStore, db *sql.DB, destination feishu, activated time.Time) {
+func runUsageReports(ctx context.Context, cfg config, store *usageStore, db *sql.DB, destination feishu, activated time.Time, health *healthMonitor) {
 	for ctx.Err() == nil {
 		now := time.Now().Add(-reportGrace).In(cfg.reportZone)
 		for _, kind := range reportKinds {
+			if db == nil && kind != daily {
+				continue
+			}
 			window := latestReport(kind, now)
 			if window.sendAt.Before(activated) {
 				continue
 			}
-			if err := sendUsageReport(ctx, cfg, store, db, destination, window); err != nil && ctx.Err() == nil {
+			err := sendUsageReport(ctx, cfg, store, db, destination, window)
+			health.observe(window.title()+"投递", err == nil, time.Now())
+			if err != nil && ctx.Err() == nil {
 				log.Printf("%s usage report for %s failed: %v", kind, window.end.Format(time.RFC3339), err)
 			}
 		}
@@ -99,9 +104,31 @@ func runUsageReports(ctx context.Context, cfg config, store *usageStore, db *sql
 }
 
 func sendUsageReport(ctx context.Context, cfg config, store *usageStore, db *sql.DB, destination feishu, w reportWindow) error {
-	sent, err := store.reportSent(w)
+	deliveryWindow := w
+	if db == nil {
+		deliveryWindow.kind = "quiet_daily"
+	}
+	sent, err := store.reportSent(deliveryWindow)
 	if err != nil || sent {
 		return err
+	}
+	var quiet map[quietCount]int
+	if w.kind == daily {
+		quiet, err = store.quietTotals(w, cfg.carIDs)
+		if err != nil {
+			return err
+		}
+	}
+	if db == nil {
+		if len(quiet) > 0 {
+			card := newTeslaMateCard("每日消息摘要", "blue")
+			card.Elements = append(card.Elements, cardNote(w.start.Format("2006-01-02 15:04")+" → "+w.end.Format("2006-01-02 15:04")))
+			appendQuietDigest(&card, quiet, nil)
+			if err := destination.sendCard(ctx, card); err != nil {
+				return err
+			}
+		}
+		return store.markReportSent(deliveryWindow)
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -112,6 +139,22 @@ func sendUsageReport(ctx context.Context, cfg config, store *usageStore, db *sql
 	points, err := store.sentryTotals(w.start, w.end, cfg.carIDs)
 	if err != nil {
 		return err
+	}
+	standby, err := store.parkingDrainTotals(w.start, w.end, cfg.carIDs, standbyBucket)
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		rows[i].standbyPoints = standby[rows[i].id]
+	}
+	if w.kind == monthly {
+		groups, err := readChargeBreakdown(queryCtx, db, w, cfg.carIDs, cfg.homeChargingIDs)
+		if err != nil {
+			return err
+		}
+		for i := range rows {
+			rows[i].chargingKinds = groups[rows[i].id]
+		}
 	}
 	var comparison *usageComparison
 	if w.kind != daily {
@@ -127,8 +170,9 @@ func sendUsageReport(ctx context.Context, cfg config, store *usageStore, db *sql
 		comparison = newUsageComparison(previousRows, previousPoints)
 	}
 	card := formatUsageReport(w, rows, points, cfg.sentryCapacity, comparison)
+	appendQuietDigest(&card, quiet, rows)
 	if err := destination.sendCard(ctx, card); err != nil {
 		return err
 	}
-	return store.markReportSent(w)
+	return store.markReportSent(deliveryWindow)
 }

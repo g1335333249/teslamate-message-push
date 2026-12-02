@@ -11,29 +11,37 @@ import (
 )
 
 type config struct {
-	broker          string
-	username        string
-	password        string
-	clientID        string
-	carTopic        string
-	carIDs          map[int]bool
-	events          map[string]bool
-	lowBatteryPct   int
-	powerScale      float64
-	mapStyle        mapStyle
-	postgres        string
-	dataDir         string
-	reportZone      *time.Location
-	sentryThreshold int
-	sentryCapacity  map[int]float64
-	parkingDelay    time.Duration
-	geofences       map[string]bool
+	broker           string
+	username         string
+	password         string
+	clientID         string
+	carTopic         string
+	carIDs           map[int]bool
+	events           map[string]bool
+	lowBatteryPct    int
+	powerScale       float64
+	mapStyle         mapStyle
+	postgres         string
+	dataDir          string
+	reportZone       *time.Location
+	sentryThreshold  int
+	sentryCapacity   map[int]float64
+	parkingDelay     time.Duration
+	geofences        map[string]bool
+	quiet            quietPolicy
+	standbyThreshold int
+	standbyMinAge    time.Duration
+	homeChargingIDs  map[int]bool
+	commandChats     map[string]bool
+	healthDelay      time.Duration
+	healthListen     string
+	healthWebhook    feishu
 }
 
 func loadFeishu() (feishu, error) {
 	webhook := strings.TrimSpace(os.Getenv("FEISHU_WEBHOOK_URL"))
-	endpoint, err := url.Parse(webhook)
-	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" {
+	endpoint, err := httpsEndpoint(webhook)
+	if err != nil {
 		return feishu{}, fmt.Errorf("FEISHU_WEBHOOK_URL must be a valid HTTPS URL")
 	}
 	destination := newFeishu(webhook, os.Getenv("FEISHU_WEBHOOK_SECRET"))
@@ -50,6 +58,14 @@ func loadFeishu() (feishu, error) {
 		destination.images = &feishuImages{baseURL: baseURL, id: id, secret: secret, client: destination.client}
 	}
 	return destination, nil
+}
+
+func httpsEndpoint(raw string) (*url.URL, error) {
+	endpoint, err := url.Parse(raw)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" {
+		return nil, fmt.Errorf("expected an HTTPS URL")
+	}
+	return endpoint, nil
 }
 
 func loadConfig() (config, error) {
@@ -134,15 +150,13 @@ func loadConfig() (config, error) {
 		}
 		cfg.lowBatteryPct = percent
 	}
-	if raw := strings.TrimSpace(os.Getenv("CAR_IDS")); raw != "" {
-		cfg.carIDs = make(map[int]bool)
-		for value := range strings.SplitSeq(raw, ",") {
-			id, err := strconv.Atoi(strings.TrimSpace(value))
-			if err != nil || id <= 0 {
-				return config{}, fmt.Errorf("CAR_IDS must contain comma-separated positive integers")
-			}
-			cfg.carIDs[id] = true
-		}
+	cfg.carIDs, err = idListEnv("CAR_IDS")
+	if err != nil {
+		return config{}, err
+	}
+	cfg.homeChargingIDs, err = idListEnv("HOME_CHARGE_GEOFENCE_IDS")
+	if err != nil {
+		return config{}, err
 	}
 	if raw := strings.TrimSpace(os.Getenv("EVENTS")); raw != "" {
 		cfg.events = make(map[string]bool)
@@ -171,7 +185,70 @@ func loadConfig() (config, error) {
 			cfg.geofences[name] = true
 		}
 	}
+	cfg.quiet, err = loadQuietPolicy()
+	if err != nil {
+		return config{}, err
+	}
+	cfg.standbyThreshold, err = integerEnv("STANDBY_DRAIN_PERCENT", 4, 1, 100)
+	if err != nil {
+		return config{}, err
+	}
+	hours, err := integerEnv("STANDBY_MIN_HOURS", 6, 1, 168)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.standbyMinAge = time.Duration(hours) * time.Hour
+	minutes, err := integerEnv("HEALTH_ALERT_AFTER_MINUTES", 5, 0, 120)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.healthDelay = time.Duration(minutes) * time.Minute
+	cfg.healthListen = strings.TrimSpace(os.Getenv("HEALTH_LISTEN"))
+	if webhook := strings.TrimSpace(os.Getenv("HEALTH_FEISHU_WEBHOOK_URL")); webhook != "" {
+		if _, err := httpsEndpoint(webhook); err != nil {
+			return config{}, fmt.Errorf("HEALTH_FEISHU_WEBHOOK_URL must be a valid HTTPS URL")
+		}
+		cfg.healthWebhook = newFeishu(webhook, os.Getenv("HEALTH_FEISHU_WEBHOOK_SECRET"))
+	}
+	if raw := strings.TrimSpace(os.Getenv("FEISHU_COMMAND_CHAT_IDS")); raw != "" {
+		cfg.commandChats = make(map[string]bool)
+		for id := range strings.SplitSeq(raw, ",") {
+			id = strings.TrimSpace(id)
+			if !strings.HasPrefix(id, "oc_") || len(id) < 4 || strings.ContainsAny(id, " \t\n\r") {
+				return config{}, fmt.Errorf("FEISHU_COMMAND_CHAT_IDS must contain comma-separated chat IDs beginning with oc_")
+			}
+			cfg.commandChats[id] = true
+		}
+	}
 	return cfg, nil
+}
+
+func idListEnv(key string) (map[int]bool, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil, nil
+	}
+	ids := make(map[int]bool)
+	for value := range strings.SplitSeq(raw, ",") {
+		id, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || id <= 0 || id > math.MaxInt32 {
+			return nil, fmt.Errorf("%s must contain comma-separated positive integer IDs", key)
+		}
+		ids[id] = true
+	}
+	return ids, nil
+}
+
+func integerEnv(key string, fallback, minimum, maximum int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < minimum || value > maximum {
+		return 0, fmt.Errorf("%s must be an integer from %d to %d", key, minimum, maximum)
+	}
+	return value, nil
 }
 
 func (cfg config) eventEnabled(kind string) bool {

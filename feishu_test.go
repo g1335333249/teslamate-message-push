@@ -66,6 +66,7 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 		{lowBattery, "red", "", ""}, {updateAvailable, "purple", "", ""}, {sentryEnergy, "orange", "", ""},
 		{parkingSafety, "orange", "", "车辆未锁"}, {tirePressure, "red", "", "2.20 bar"},
 		{geofenceChange, "turquoise", "到达地点", "到达 · 家"},
+		{standbyDrain, "orange", "", "哨兵关闭期间"},
 	}
 	if len(cases) != len(eventTitles) {
 		t.Fatal("add a delivery assertion for each vehicle event")
@@ -110,8 +111,8 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 			switch tc.kind {
 			case driveEnd:
 				item.route = sampleTripEvent(time.Now(), mapStyle{lowWhKM: 150, highWhKM: 220}).route
-			case sentryEnergy:
-				item.sentry = &sentryAlert{from: 80, to: 77, capacity: 60}
+			case sentryEnergy, standbyDrain:
+				item.sentry = &sentryAlert{from: 80, to: 77, capacity: 60, duration: 6 * time.Hour}
 			case chargeEnd, chargeInterrupted:
 				from, target, added := 42, 80, 26.4
 				item.charge = &chargeSummary{from: &from, to: &target, target: &target, added: &added, duration: 3*time.Hour + 18*time.Minute, status: "Complete"}

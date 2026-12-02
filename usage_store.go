@@ -13,7 +13,9 @@ import (
 
 var (
 	sentryBucket      = []byte("sentry_loss")
+	standbyBucket     = []byte("standby_loss")
 	sentReportsBucket = []byte("report_delivery")
+	quietBucket       = []byte("quiet_events")
 )
 
 type usageStore struct {
@@ -29,7 +31,7 @@ func openUsageStore(dir string) (*usageStore, error) {
 		return nil, err
 	}
 	if err := db.Update(func(tx *bolt.Tx) error {
-		for _, name := range [][]byte{sentryBucket, sentReportsBucket} {
+		for _, name := range [][]byte{sentryBucket, standbyBucket, sentReportsBucket, quietBucket} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
 			}
@@ -42,6 +44,35 @@ func openUsageStore(dir string) (*usageStore, error) {
 	return &usageStore{db}, nil
 }
 
+func (s *usageStore) recordQuiet(item event) error {
+	key := append(sentryKey(item.observedAt, item.carID), item.kind...)
+	return s.db.Update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(quietBucket)
+		var count uint64 = 1
+		if previous := bucket.Get(key); previous != nil {
+			count += binary.BigEndian.Uint64(previous)
+		}
+		return bucket.Put(key, binary.BigEndian.AppendUint64(nil, count))
+	})
+}
+
+func (s *usageStore) quietTotals(w reportWindow, selected map[int]bool) (map[quietCount]int, error) {
+	out := make(map[quietCount]int)
+	lower := sentryKey(w.start, 0)
+	until := binary.BigEndian.Uint64(sentryKey(w.end, 0))
+	err := s.db.View(func(tx *bolt.Tx) error {
+		cursor := tx.Bucket(quietBucket).Cursor()
+		for key, value := cursor.Seek(lower); key != nil && binary.BigEndian.Uint64(key) < until; key, value = cursor.Next() {
+			id := int(binary.BigEndian.Uint64(key[8:16]))
+			if len(selected) == 0 || selected[id] {
+				out[quietCount{id, string(key[16:])}] += int(binary.BigEndian.Uint64(value))
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 func sentryKey(at time.Time, carID int) []byte {
 	key := make([]byte, 16)
 	// The sign bit makes lexicographic order match chronological order.
@@ -50,18 +81,26 @@ func sentryKey(at time.Time, carID int) []byte {
 	return key
 }
 
-func (s *usageStore) recordSentry(at time.Time, carID, points int) error {
+func (s *usageStore) recordParkingDrain(at time.Time, carID, points int, standby bool) error {
+	bucket := sentryBucket
+	if standby {
+		bucket = standbyBucket
+	}
 	return s.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket(sentryBucket).Put(sentryKey(at, carID), []byte{byte(points)})
+		return tx.Bucket(bucket).Put(sentryKey(at, carID), []byte{byte(points)})
 	})
 }
 
 func (s *usageStore) sentryTotals(start, end time.Time, selected map[int]bool) (map[int]int, error) {
+	return s.parkingDrainTotals(start, end, selected, sentryBucket)
+}
+
+func (s *usageStore) parkingDrainTotals(start, end time.Time, selected map[int]bool, bucket []byte) (map[int]int, error) {
 	out := make(map[int]int)
 	lower, upper := sentryKey(start, 0), sentryKey(end, 0)
 	until := binary.BigEndian.Uint64(upper)
 	err := s.db.View(func(tx *bolt.Tx) error {
-		cursor := tx.Bucket(sentryBucket).Cursor()
+		cursor := tx.Bucket(bucket).Cursor()
 		for key, value := cursor.Seek(lower); key != nil && binary.BigEndian.Uint64(key) < until; key, value = cursor.Next() {
 			id := int(binary.BigEndian.Uint64(key[8:]))
 			if len(selected) == 0 || selected[id] {

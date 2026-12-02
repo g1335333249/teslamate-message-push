@@ -136,10 +136,10 @@ func TestUsageStorePersistsDeliveryAndSentry(t *testing.T) {
 	if _, err := store.activateReports("UTC", midnight(now)); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.recordSentry(w.start, 7, 2); err != nil {
+	if err := store.recordParkingDrain(w.start, 7, 2, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.recordSentry(w.end, 7, 3); err != nil {
+	if err := store.recordParkingDrain(w.end, 7, 3, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.markReportSent(w); err != nil {
@@ -221,7 +221,7 @@ func TestUsageCardEmptyDayAndPeriodColors(t *testing.T) {
 		if !strings.Contains(period, "北京时间") || !strings.Contains(period, window.start.Format("2006-01-02 15:04")) {
 			t.Errorf("unexpected report period: %s", period)
 		}
-		if card.Elements[2].Text.Content != "本期暂无行驶、充电或哨兵掉电记录。" {
+		if card.Elements[2].Text.Content != "本期暂无行驶、充电或停车掉电记录。" {
 			t.Error("empty report should summarize the lack of activity")
 		}
 	}

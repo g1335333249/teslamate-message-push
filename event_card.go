@@ -18,6 +18,12 @@ func formatVehicleAlert(item event) feishuCard {
 	if item.kind == sentryEnergy && item.sentry != nil {
 		return formatSentryAlert(item.vehicleName(), *item.sentry)
 	}
+	if item.kind == standbyDrain && item.sentry != nil {
+		card := formatSentryAlert(item.vehicleName(), *item.sentry)
+		card.Header.Title = *plain("TeslaMate · " + eventTitles[standbyDrain])
+		card.Elements[len(card.Elements)-1] = cardNote("哨兵关闭期间观测到的停车掉电 · 已观测 " + formatDurationMinutes(int(item.sentry.duration/time.Minute)))
+		return card
+	}
 	if item.charge != nil {
 		return formatChargeCard(item.vehicleName(), item.kind, *item.charge)
 	}

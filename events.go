@@ -16,6 +16,7 @@ const (
 	lowBattery        = "low_battery"
 	updateAvailable   = "update_available"
 	sentryEnergy      = "sentry_energy"
+	standbyDrain      = "standby_drain"
 	parkingSafety     = "parking_safety"
 	tirePressure      = "tire_pressure"
 	geofenceChange    = "geofence"
@@ -26,6 +27,7 @@ var eventTitles = map[string]string{
 	chargeStart: "开始充电", chargeEnd: "充电结束",
 	lowBattery: "低电量提醒", updateAvailable: "有软件更新可用",
 	sentryEnergy: "哨兵耗电提醒", chargeInterrupted: "充电中断",
+	standbyDrain:  "停车异常掉电",
 	parkingSafety: "停车安全提醒", tirePressure: "胎压异常", geofenceChange: "地点提醒",
 }
 
@@ -33,16 +35,17 @@ var vehicleTopics = []string{"display_name", "state", "battery_level", "update_a
 var tripTopics = []string{"location", "power"}
 
 type event struct {
-	kind    string
-	carID   int
-	carName string
-	battery *int
-	route   *tripMap
-	sentry  *sentryAlert
-	charge  *chargeSummary
-	parking []string
-	tires   []tireAlert
-	fence   *geofenceAlert
+	kind       string
+	carID      int
+	carName    string
+	battery    *int
+	route      *tripMap
+	sentry     *sentryAlert
+	charge     *chargeSummary
+	parking    []string
+	tires      []tireAlert
+	fence      *geofenceAlert
+	observedAt time.Time
 }
 
 func (e event) vehicleName() string {
@@ -57,6 +60,7 @@ type vehicle struct {
 	name            string
 	state           string
 	battery         *int
+	batteryAt       time.Time
 	updateAvailable *bool
 	lastFix         *coordinate
 	lastPower       string
@@ -187,6 +191,11 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		}
 		previous := car.battery
 		car.battery = &level
+		if !retained {
+			car.batteryAt = now
+		} else {
+			car.batteryAt = time.Time{}
+		}
 		if !retained && previous != nil && *previous > t.threshold && level <= t.threshold {
 			add(lowBattery)
 		}
