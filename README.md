@@ -81,6 +81,12 @@ docker compose run --rm teslamate-message-push --test-report-card
 
 哨兵提醒默认每累计下降 2 个百分点触发一次，同一停车期间回升后再次跌到已记录电量时不会重复计入。设置 `SENTRY_DRAIN_PERCENT` 可修改阈值，填写 `SENTRY_BATTERY_KWH=1:60,2:75` 可按各车的可用容量同时显示估算 kWh。掉电可能包含其他停车用电。该数据从服务启用后按 MQTT 观察，连接中断和启用前的哨兵掉电不回填。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
+哨兵提醒卡片突出显示累计掉电、起算电量和最新电量。可以用模拟数据向飞书群发一张演示卡片。
+
+```sh
+docker compose run --rm teslamate-message-push --test-sentry-card
+```
+
 Compose 的 `usage-data` 卷保存哨兵掉电和飞书已确认的发送记录。暂时失败的报告会重试。停机期间错过推送时，服务恢复后每种周期最多补发最近一期未发送且已到期的报告。独立运行时，数据目录默认是 `./data`，可通过 `DATA_DIR` 修改。用车报告依赖 TeslaMate 的内部表结构，升级 TeslaMate 后请查看报告日志确认查询兼容。
 
 ## 可选配置

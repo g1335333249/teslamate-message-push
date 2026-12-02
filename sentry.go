@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -98,13 +97,4 @@ func (w *sentryWatch) commit(now time.Time, store *usageStore, carID, threshold 
 type sentryAlert struct {
 	from, to int
 	capacity float64
-}
-
-func (a sentryAlert) text() string {
-	points := a.from - a.to
-	line := fmt.Sprintf("停车且开启哨兵期间，电量从 %d%% 降到 %d%%，下降 %d 个百分点。", a.from, a.to, points)
-	if a.capacity > 0 {
-		line += fmt.Sprintf("\n按可用电池容量折算约 %.2f kWh。", a.capacity*float64(points)/100)
-	}
-	return line + "\n掉电可能包含其他停车用电。"
 }

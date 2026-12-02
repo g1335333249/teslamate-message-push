@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, capacity map[int]float64) feishuMessage {
+func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, capacity map[int]float64) feishuCard {
 	palette := "blue"
 	switch w.kind {
 	case weekly:
@@ -14,7 +14,7 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 	case monthly:
 		palette = "purple"
 	}
-	card := &feishuCard{Header: cardHeader{Title: *plain("TeslaMate · " + w.title()), Template: palette}}
+	card := newTeslaMateCard(w.title(), palette)
 
 	const dateTime = "2006-01-02 15:04"
 	endLayout := dateTime
@@ -25,7 +25,7 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 	if zone == "Asia/Shanghai" {
 		zone = "北京时间"
 	}
-	card.Elements = append(card.Elements, usageNote(w.start.Format(dateTime)+" → "+w.end.Format(endLayout)+" · "+zone))
+	card.Elements = append(card.Elements, cardNote(w.start.Format(dateTime)+" → "+w.end.Format(endLayout)+" · "+zone))
 
 	if len(rows) == 0 {
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("未找到所选车辆。")})
@@ -63,9 +63,9 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 		notes = append(notes, "哨兵开启期间的掉电可能包含其他停车用电。")
 	}
 	if len(notes) > 0 {
-		card.Elements = append(card.Elements, usageNote(strings.Join(notes, " ")))
+		card.Elements = append(card.Elements, cardNote(strings.Join(notes, " ")))
 	}
-	return feishuMessage{Type: "interactive", Card: card}
+	return card
 }
 
 func usageDrivingMetrics(row vehicleUsage) cardElement {
@@ -94,9 +94,9 @@ func usageDrivingMetrics(row vehicleUsage) cardElement {
 		}
 		energyDetail = strings.Join(details, "\n")
 	}
-	return usageMetricRow(
-		usageMetric("行驶里程", distance, distanceDetail),
-		usageMetric("行驶净耗电", energy, energyDetail),
+	return metricRow(
+		metricColumn("行驶里程", distance, distanceDetail),
+		metricColumn("行驶净耗电", energy, energyDetail),
 	)
 }
 
@@ -118,31 +118,13 @@ func usageParkingMetrics(row vehicleUsage, points int, capacity float64) cardEle
 			drainDetail = fmt.Sprintf("约 %.2f kWh", capacity*float64(points)/100)
 		}
 	}
-	return usageMetricRow(
-		usageMetric("充入电量", charge, chargeDetail),
-		usageMetric("哨兵停车掉电", drain, drainDetail),
+	return metricRow(
+		metricColumn("充入电量", charge, chargeDetail),
+		metricColumn("哨兵停车掉电", drain, drainDetail),
 	)
 }
 
-func usageMetric(label, value, detail string) cardColumn {
-	content := "<font color='grey'>" + label + "</font>\n**" + value + "**"
-	if detail != "" {
-		content += "\n" + detail
-	}
-	return cardColumn{Tag: "column", Width: "weighted", Weight: 1,
-		Elements: []cardElement{{Tag: "markdown", Content: content}},
-	}
-}
-
-func usageMetricRow(left, right cardColumn) cardElement {
-	return cardElement{Tag: "column_set", FlexMode: "bisect", BackgroundStyle: "grey", Columns: []cardColumn{left, right}}
-}
-
-func usageNote(text string) cardElement {
-	return cardElement{Tag: "note", Notes: []cardText{*plain(text)}}
-}
-
-func sampleUsageReport(now time.Time) feishuMessage {
+func sampleUsageReport(now time.Time) feishuCard {
 	row := vehicleUsage{
 		id: 1, name: "示例车辆 · 演示数据", drives: 32, distanceDrives: 32, energyDrives: 32,
 		distanceKM: 386.42, drivingSeconds: (11*60 + 28) * 60,

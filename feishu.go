@@ -22,11 +22,10 @@ type feishu struct {
 }
 
 type feishuMessage struct {
-	Timestamp string            `json:"timestamp,omitempty"`
-	Sign      string            `json:"sign,omitempty"`
-	Type      string            `json:"msg_type"`
-	Content   map[string]string `json:"content,omitempty"`
-	Card      *feishuCard       `json:"card,omitempty"`
+	Timestamp string      `json:"timestamp,omitempty"`
+	Sign      string      `json:"sign,omitempty"`
+	Type      string      `json:"msg_type"`
+	Card      *feishuCard `json:"card"`
 }
 
 func newFeishu(webhook, secret string) feishu {
@@ -41,14 +40,10 @@ func newFeishu(webhook, secret string) feishu {
 	}
 }
 
-func (f feishu) send(ctx context.Context, message string) error {
-	return f.sendMessage(ctx, feishuMessage{Type: "text", Content: map[string]string{"text": message}})
-}
-
-func (f feishu) sendMessage(ctx context.Context, payload feishuMessage) error {
+func (f feishu) sendCard(ctx context.Context, card feishuCard) error {
 	const maxAttempts = 3
 	for attempt := 1; ; attempt++ {
-		retry, err := f.post(ctx, payload)
+		retry, err := f.post(ctx, card)
 		if err == nil || !retry || attempt == maxAttempts {
 			return err
 		}
@@ -60,7 +55,8 @@ func (f feishu) sendMessage(ctx context.Context, payload feishuMessage) error {
 	}
 }
 
-func (f feishu) post(ctx context.Context, payload feishuMessage) (retry bool, err error) {
+func (f feishu) post(ctx context.Context, card feishuCard) (retry bool, err error) {
+	payload := feishuMessage{Type: "interactive", Card: &card}
 	if f.secret != "" {
 		payload.Timestamp = strconv.FormatInt(time.Now().Unix(), 10)
 		mac := hmac.New(sha256.New, []byte(payload.Timestamp+"\n"+f.secret))

@@ -109,8 +109,8 @@ func sendUsageReport(ctx context.Context, cfg config, store *usageStore, db *sql
 	if err != nil {
 		return err
 	}
-	message := formatUsageReport(w, rows, points, cfg.sentryCapacity)
-	if err := destination.sendMessage(ctx, message); err != nil {
+	card := formatUsageReport(w, rows, points, cfg.sentryCapacity)
+	if err := destination.sendCard(ctx, card); err != nil {
 		return err
 	}
 	return store.markReportSent(w)

@@ -18,19 +18,20 @@ import (
 )
 
 func main() {
-	testFeishu := flag.Bool("test-feishu", false, "send a test notification to the configured Feishu group")
+	testFeishu := flag.Bool("test-feishu", false, "send a connection test card to the configured Feishu group")
 	testTripCard := flag.Bool("test-trip-card", false, "send a sample route map card to the configured Feishu group")
 	testReportCard := flag.Bool("test-report-card", false, "send a sample usage report card to the configured Feishu group")
+	testSentryCard := flag.Bool("test-sentry-card", false, "send a sample Sentry drain card to the configured Feishu group")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := start(ctx, *testFeishu, *testTripCard, *testReportCard); err != nil {
+	if err := start(ctx, *testFeishu, *testTripCard, *testReportCard, *testSentryCard); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
-func start(ctx context.Context, testFeishu, testTripCard, testReportCard bool) error {
+func start(ctx context.Context, testFeishu, testTripCard, testReportCard, testSentryCard bool) error {
 	destination, err := loadFeishu()
 	if err != nil {
 		return err
@@ -40,7 +41,7 @@ func start(ctx context.Context, testFeishu, testTripCard, testReportCard bool) e
 		if err != nil {
 			return err
 		}
-		if err := destination.sendMessage(ctx, sampleUsageReport(time.Now().In(zone))); err != nil {
+		if err := destination.sendCard(ctx, sampleUsageReport(time.Now().In(zone))); err != nil {
 			return err
 		}
 		log.Print("Feishu accepted the sample usage report card")
@@ -62,10 +63,17 @@ func start(ctx context.Context, testFeishu, testTripCard, testReportCard bool) e
 		return nil
 	}
 	if testFeishu {
-		if err := destination.send(ctx, "TeslaMate · 飞书通知测试"); err != nil {
+		if err := destination.sendCard(ctx, connectionTestCard()); err != nil {
 			return err
 		}
-		log.Print("Feishu accepted the test message")
+		log.Print("Feishu accepted the connection test card")
+		return nil
+	}
+	if testSentryCard {
+		if err := destination.sendCard(ctx, sampleSentryCard()); err != nil {
+			return err
+		}
+		log.Print("Feishu accepted the sample Sentry card")
 		return nil
 	}
 	cfg, err := loadConfig()

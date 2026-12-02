@@ -36,19 +36,11 @@ type event struct {
 	sentry  *sentryAlert
 }
 
-func (e event) text() string {
-	name := e.carName
-	if name == "" {
-		name = fmt.Sprintf("车辆 #%d", e.carID)
+func (e event) vehicleName() string {
+	if e.carName == "" {
+		return fmt.Sprintf("车辆 #%d", e.carID)
 	}
-	message := fmt.Sprintf("TeslaMate · %s\n车辆：%s", eventTitles[e.kind], name)
-	if e.battery != nil {
-		message += fmt.Sprintf("\n最近一次上报电量：%d%%", *e.battery)
-	}
-	if e.sentry != nil {
-		message += "\n" + e.sentry.text()
-	}
-	return message
+	return e.carName
 }
 
 type vehicle struct {

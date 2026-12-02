@@ -4,63 +4,15 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 )
 
-type cardText struct {
-	Tag     string `json:"tag"`
-	Content string `json:"content"`
-}
-
-type cardHeader struct {
-	Title    cardText `json:"title"`
-	Template string   `json:"template"`
-}
-
-type cardElement struct {
-	Tag             string        `json:"tag"`
-	Text            *cardText     `json:"text,omitempty"`
-	Alt             *cardText     `json:"alt,omitempty"`
-	Image           string        `json:"img_key,omitempty"`
-	Mode            string        `json:"mode,omitempty"`
-	Preview         bool          `json:"preview,omitempty"`
-	Actions         []cardElement `json:"actions,omitempty"`
-	URL             string        `json:"url,omitempty"`
-	Type            string        `json:"type,omitempty"`
-	Content         string        `json:"content,omitempty"`
-	Columns         []cardColumn  `json:"columns,omitempty"`
-	FlexMode        string        `json:"flex_mode,omitempty"`
-	BackgroundStyle string        `json:"background_style,omitempty"`
-	Notes           []cardText    `json:"elements,omitempty"`
-}
-
-type cardColumn struct {
-	Tag      string        `json:"tag"`
-	Width    string        `json:"width"`
-	Weight   int           `json:"weight"`
-	Elements []cardElement `json:"elements"`
-}
-
-type feishuCard struct {
-	Header   cardHeader    `json:"header"`
-	Elements []cardElement `json:"elements"`
-}
-
-func plain(content string) *cardText {
-	return &cardText{Tag: "plain_text", Content: content}
-}
-
-func (f feishu) sendEvent(ctx context.Context, item event, style mapStyle) error {
-	if item.kind != driveStart && item.kind != driveEnd {
-		return f.send(ctx, item.text())
-	}
-	return f.sendTrip(ctx, item, style, false)
-}
-
 func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requireImage bool) error {
-	title, details, _ := strings.Cut(item.text(), "\n")
-	card := &feishuCard{Header: cardHeader{Title: *plain(title), Template: "blue"}}
+	card := newTeslaMateCard(eventTitles[item.kind], "blue")
+	details := "车辆：" + item.vehicleName()
+	if item.battery != nil {
+		details += fmt.Sprintf("\n最近一次上报电量：%d%%", *item.battery)
+	}
 	route := item.route
 	if route == nil {
 		route = &tripMap{}
@@ -145,7 +97,7 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 	if len(buttons) > 0 {
 		card.Elements = append(card.Elements, cardElement{Tag: "action", Actions: buttons})
 	}
-	return f.sendMessage(ctx, feishuMessage{Type: "interactive", Card: card})
+	return f.sendCard(ctx, card)
 }
 
 func sampleTripEvent(now time.Time, style mapStyle) event {

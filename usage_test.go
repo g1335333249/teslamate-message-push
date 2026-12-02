@@ -145,7 +145,7 @@ func TestUsageStorePersistsDeliveryAndSentry(t *testing.T) {
 
 func TestUsageCardReportsMissingAndEstimatedEnergy(t *testing.T) {
 	w := latestReport(daily, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
-	msg := formatUsageReport(w, []vehicleUsage{
+	card := formatUsageReport(w, []vehicleUsage{
 		{id: 1, name: "测试车", drives: 2, distanceDrives: 2, energyDrives: 1, distanceKM: 12, drivingSeconds: 2400, drivingKWh: 1.5, energyDistanceKM: 10, energyWithDistanceKWh: 1.5, charges: 1, energyCharges: 1, chargedKWh: 5},
 		{id: 2, drives: 1},
 	}, map[int]int{1: 2}, map[int]float64{1: 60})
@@ -158,7 +158,7 @@ func TestUsageCardReportsMissingAndEstimatedEnergy(t *testing.T) {
 		{6, []string{"行驶里程", "**暂无数据**"}, []string{"行驶净耗电", "**暂无数据**"}},
 	}
 	for _, want := range wantRows {
-		row := msg.Card.Elements[want.index]
+		row := card.Elements[want.index]
 		if row.Tag != "column_set" || row.FlexMode != "bisect" || len(row.Columns) != 2 {
 			t.Fatalf("report item %d is not a two-column metric row: %+v", want.index, row)
 		}
@@ -184,15 +184,15 @@ func TestUsageCardEmptyDayAndPeriodColors(t *testing.T) {
 		palette string
 	}{{daily, "blue"}, {weekly, "turquoise"}, {monthly, "purple"}} {
 		window := latestReport(sample.kind, now)
-		msg := formatUsageReport(window, []vehicleUsage{{id: 1}}, nil, nil)
-		if msg.Type != "interactive" || msg.Card.Header.Template != sample.palette || len(msg.Card.Elements) != 3 {
-			t.Fatalf("unexpected empty report layout: %+v", msg.Card)
+		card := formatUsageReport(window, []vehicleUsage{{id: 1}}, nil, nil)
+		if card.Header.Template != sample.palette || len(card.Elements) != 3 {
+			t.Fatalf("unexpected empty report layout: %+v", card)
 		}
-		period := msg.Card.Elements[0].Notes[0].Content
+		period := card.Elements[0].Notes[0].Content
 		if !strings.Contains(period, "北京时间") || !strings.Contains(period, window.start.Format("2006-01-02 15:04")) {
 			t.Errorf("unexpected report period: %s", period)
 		}
-		if msg.Card.Elements[2].Text.Content != "本期暂无行驶、充电或哨兵掉电记录。" {
+		if card.Elements[2].Text.Content != "本期暂无行驶、充电或哨兵掉电记录。" {
 			t.Error("empty report should summarize the lack of activity")
 		}
 	}
