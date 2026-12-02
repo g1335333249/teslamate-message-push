@@ -105,7 +105,7 @@ Compose 的 `usage-data` 卷保存哨兵掉电和飞书已确认的发送记录�
 | `MQTT_POWER_UNIT` | 默认使用 TeslaMate 的 `kw`。如果数据源上报瓦特，设为 `w`。[TeslaMate MQTT 自动发现的功率单位](https://github.com/teslamate-org/teslamate/blob/main/elixir/lib/teslamate/mqtt/pubsub/home_assistant.ex) |
 | `TRIP_ENERGY_LOW_WH_KM`、`TRIP_ENERGY_HIGH_WH_KM` | 绿色和红色的分界值，默认分别为 `150`、`220` Wh/km。 |
 | `TESLAMATE_DATABASE_URL` | TeslaMate PostgreSQL 只读连接串。配置后启用日报、周报和月报。 |
-| `REPORT_TIMEZONE` | 用车报告时区，默认 `Asia/Shanghai`。 |
+| `REPORT_TIMEZONE` | 用车报告和 Compose 容器应用日志的时区，默认 `Asia/Shanghai`。 |
 | `SENTRY_DRAIN_PERCENT` | 哨兵开启期间停车掉电的通知阈值，默认 2 个百分点。 |
 | `SENTRY_BATTERY_KWH` | 可选，按车辆 ID 配置可用电池容量，格式为 `1:60,2:75`。 |
 
