@@ -204,6 +204,16 @@ func loadConfig() (config, error) {
 	}
 	cfg.healthDelay = time.Duration(minutes) * time.Minute
 	cfg.healthListen = strings.TrimSpace(os.Getenv("HEALTH_LISTEN"))
+	if raw := strings.TrimSpace(os.Getenv("TRIP_MAP_PUBLIC_URL")); raw != "" {
+		publicURL, err := parseTripMapPublicURL(raw)
+		if err != nil {
+			return config{}, err
+		}
+		cfg.mapStyle.pages = &tripMapPages{publicURL: publicURL, tileURL: style.tileURL, tileAttribution: style.attribution, tileMaxZoom: style.tileMaxZoom}
+		if cfg.healthListen == "" {
+			cfg.healthListen = "127.0.0.1:8090"
+		}
+	}
 	if webhook := strings.TrimSpace(os.Getenv("HEALTH_FEISHU_WEBHOOK_URL")); webhook != "" {
 		if _, err := httpsEndpoint(webhook); err != nil {
 			return config{}, fmt.Errorf("HEALTH_FEISHU_WEBHOOK_URL must be a valid HTTPS URL")

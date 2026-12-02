@@ -73,6 +73,21 @@ docker compose logs -f teslamate-message-push
 
 也支持兼容 WGS84 / Web Mercator 的 256 像素 PNG 或 JPEG XYZ 瓦片服务，例如 `TRIP_MAP_TILE_URL=http://tiles:8080/{z}/{x}/{y}.png`，并填写服务要求的 `TRIP_MAP_ATTRIBUTION`。瓦片原生缩放级别默认最高 19，服务商有其他限制时可设置 `TRIP_MAP_TILE_MAX_ZOOM`。配置两种服务时，国内行程优先使用高德底图，随后尝试已配置的瓦片。底图暂不可用时仍会显示 GPS 路线和起终点链接。
 
+### 打开交互地图
+
+自动推送和「最近行程」可附上「打开交互地图」按钮。网页支持拖动和缩放，按当前级别加载道路底图，保留实际 GPS 轨迹、起终点和能耗分色。
+
+在 `.env` 设置飞书使用者的设备能访问的地址。如果反向代理在同一个 Docker 网络，可按下例配置并将该地址下的 `/trip-maps/` 转发给 `teslamate-message-push:8090`，保留请求路径。执行 `./update.sh` 后重新查询最近行程，或等待下一条行程通知。
+
+```dotenv
+TRIP_MAP_PUBLIC_URL=https://maps.example.com
+HEALTH_LISTEN=0.0.0.0:8090
+```
+
+如果反向代理运行在 Docker 宿主机，可在现有 `compose.override.yaml` 中为服务加上 `ports: ["127.0.0.1:8090:8090"]`，再将 `/trip-maps/` 转发至 `127.0.0.1:8090`。关闭代理对该路径的访问日志可以避免记录私密地图链接。
+
+网页复用已配置的 XYZ 道路底图，留空时使用 OpenStreetMap。手机或电脑需要能加载所用底图。每张地图通过独立的私密链接访问，有效期 7 天，链接在容器重启后继续有效。持有链接的访客可以查看对应行程。[OpenStreetMap 瓦片服务](https://operations.osmfoundation.org/policies/tiles/)
+
 ## 用车总结与哨兵耗电
 
 用车总结使用现有群 Webhook 发送卡片。给服务一个可访问 TeslaMate PostgreSQL 的只读角色，在 `.env` 设置 `TESLAMATE_DATABASE_URL`，再运行 `docker compose up -d --build`。同一 Docker 网络里的示例连接串为 `postgres://teslamate_report:密码@database:5432/teslamate?sslmode=disable`。将主机名和数据库名替换为现有部署的值，连接串中的密码需要做 URL 编码。通过远程网络连接时，使用适用于数据库的 TLS 配置。
@@ -159,6 +174,7 @@ Compose 的容器健康检查探测 `/healthz`，可通过 Docker 容器状态�
 | `FEISHU_COMMAND_CHAT_IDS` | 允许主动查询的群 ID，逗号分隔。留空时关闭群内查询。 |
 | `MQTT_POWER_UNIT` | 默认使用 TeslaMate 的 `kw`。如果数据源上报瓦特，设为 `w`。[TeslaMate MQTT 自动发现的功率单位](https://github.com/teslamate-org/teslamate/blob/main/elixir/lib/teslamate/mqtt/pubsub/home_assistant.ex) |
 | `AMAP_WEB_API_KEY` | 可选，高德 Web 服务 API Key，启用国内道路底图与缺失地点的逆地理编码。 |
+| `TRIP_MAP_PUBLIC_URL` | 可选，飞书使用者可访问的交互地图服务基址，例如 `https://maps.example.com`。 |
 | `TRIP_MAP_TILE_MAX_ZOOM` | XYZ 瓦片原生缩放级别上限，默认 `19`。短行程可在原生底图上继续放大。 |
 | `TRIP_ENERGY_LOW_WH_KM`、`TRIP_ENERGY_HIGH_WH_KM` | 绿色和红色的分界值，默认分别为 `150`、`220` Wh/km。 |
 | `TESLAMATE_DATABASE_URL` | TeslaMate PostgreSQL 只读连接串。配置后启用日报、周报和月报。 |

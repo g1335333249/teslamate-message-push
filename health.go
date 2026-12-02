@@ -162,12 +162,15 @@ func healthCard(items map[string]healthFault, now time.Time) feishuCard {
 	return card
 }
 
-func startHealthServer(address string, monitor *healthMonitor) (*http.Server, error) {
+func startHealthServer(address string, monitor *healthMonitor, maps *tripMapPages) (*http.Server, error) {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return nil, fmt.Errorf("listen for health checks: %w", err)
 	}
 	mux := http.NewServeMux()
+	if maps != nil {
+		maps.register(mux)
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})

@@ -110,12 +110,16 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	trackSentry := reportsEnabled || sentryEnabled
 	trackStandby := reportsEnabled || standbyEnabled
 	var store *usageStore
-	if trackSentry || trackStandby || cfg.quiet.digestEnabled() {
+	if trackSentry || trackStandby || cfg.quiet.digestEnabled() || cfg.mapStyle.pages != nil {
 		var err error
 		store, err = openUsageStore(cfg.dataDir)
 		if err != nil {
 			return fmt.Errorf("open local usage database: %w", err)
 		}
+	}
+	if cfg.mapStyle.pages != nil {
+		cfg.mapStyle.pages.store = store
+		cfg.mapStyle.pages.zone = cfg.reportZone
 	}
 	var db *sql.DB
 	defer func() {
@@ -139,7 +143,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		health.observe(healthDB, false, time.Now())
 	}
 	if cfg.healthListen != "" {
-		server, err := startHealthServer(cfg.healthListen, health)
+		server, err := startHealthServer(cfg.healthListen, health, cfg.mapStyle.pages)
 		if err != nil {
 			return err
 		}

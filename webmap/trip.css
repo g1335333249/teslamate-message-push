@@ -1,0 +1,104 @@
+:root {
+  color-scheme: light;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #152637;
+  background: #eef3f8;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  margin: 0;
+  min-height: 0;
+  height: 100vh;
+  height: 100dvh;
+}
+
+.trip-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 30px;
+  padding: 16px clamp(16px, 4vw, 48px);
+  background: #fff;
+  box-shadow: 0 1px 0 #dce5ee;
+  z-index: 2;
+}
+
+h1 { margin: 0; font-size: 1.25rem; font-weight: 750; }
+#trip-time { margin: 5px 0 0; color: #536575; font-size: .82rem; font-variant-numeric: tabular-nums; }
+#trip-time:empty { display: none; }
+
+.stops { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.stop { display: flex; align-items: center; gap: 8px; font-size: .85rem; }
+
+.pin {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: .78rem;
+  font-weight: 750;
+  color: #fff;
+}
+
+.pin-start { background: #2060ae; }
+.pin-end { background: #253047; }
+
+.leaflet-marker-icon .pin {
+  width: 30px;
+  height: 30px;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 5px #243d57aa;
+}
+
+.map-area, #map { position: relative; min-height: 0; }
+#map { height: 100%; background: #e8eef4; }
+
+.map-status, .legend, .fit-route {
+  position: absolute;
+  z-index: 600;
+  background: #fff;
+  border: 1px solid #d7e1eb;
+  border-radius: 10px;
+  box-shadow: 0 3px 14px #19304918;
+  font-size: .8rem;
+}
+
+.map-status {
+  margin: 0;
+  top: 16px;
+  left: 50%;
+  translate: -50% 0;
+  width: max-content;
+  max-width: calc(100% - 100px);
+  padding: 10px 14px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  left: 12px;
+  bottom: 48px;
+  max-width: min(340px, calc(100% - 24px));
+  padding: 8px 11px;
+  color: #435669;
+}
+
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend i { width: 10px; height: 5px; border-radius: 4px; }
+.legend .rate-title { width: 100%; color: #23354a; font-weight: 650; }
+.fit-route { top: 12px; right: 12px; min-height: 40px; padding: 0 13px; cursor: pointer; color: #193451; }
+.fit-route:focus-visible { outline: 2px solid #2060ae; outline-offset: 2px; }
+
+@media (max-width: 620px) {
+  .trip-header { flex-direction: column; align-items: flex-start; gap: 10px; padding: 12px 16px; }
+  .stops { gap: 6px 14px; }
+  .map-status { top: 66px; }
+}

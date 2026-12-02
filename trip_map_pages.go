@@ -1,0 +1,275 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"image"
+	"io"
+	"log"
+	"math"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+const (
+	routeLinkTTL = 7 * 24 * time.Hour
+	osmTiles     = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+)
+
+var tripMapsBucket = []byte("trip_map_links")
+
+//go:embed webmap/*
+var tripMapAssets embed.FS
+
+type tripMapPages struct {
+	publicURL                string
+	tileURL, tileAttribution string
+	tileMaxZoom              int
+	zone                     *time.Location
+	store                    *usageStore
+}
+
+type browserWaypoint struct {
+	Point [2]float64 `json:"point"`
+	Name  string     `json:"name,omitempty"`
+}
+
+type browserSegment struct {
+	Band   energyBand   `json:"band"`
+	Points [][2]float64 `json:"points"`
+}
+
+type browserTrip struct {
+	From     browserWaypoint  `json:"from"`
+	To       *browserWaypoint `json:"to,omitempty"`
+	Started  string           `json:"started,omitempty"`
+	Ended    string           `json:"ended,omitempty"`
+	Segments []browserSegment `json:"segments"`
+	Bands    [2]float64       `json:"bands"`
+}
+
+func (p *tripMapPages) button(route *tripMap, legs []energyLeg, names [2]string, style mapStyle) (cardElement, bool) {
+	if p == nil || route == nil || route.first == nil || p.store == nil {
+		return cardElement{}, false
+	}
+	now := time.Now()
+	token := fmt.Sprintf("%016x-%s", now.Add(routeLinkTTL).Unix(), rand.Text())
+	snapshot := buildBrowserTrip(route, legs, names, p.zone, style)
+	data, err := json.Marshal(snapshot)
+	if err != nil || len(data) > 6<<20 {
+		log.Print("interactive map route cannot be stored")
+		return cardElement{}, false
+	}
+	if err := p.store.saveTripMap(now, token, data); err != nil {
+		log.Printf("save interactive map: %v", err)
+		return cardElement{}, false
+	}
+	return cardElement{Tag: "button", Type: "primary", Text: plain("打开交互地图"),
+		URL: p.publicURL + "/trip-maps/" + token + "/"}, true
+}
+
+func buildBrowserTrip(route *tripMap, legs []energyLeg, names [2]string, zone *time.Location, style mapStyle) browserTrip {
+	point := func(p coordinate) [2]float64 {
+		return [2]float64{math.Round(p.lat*1e6) / 1e6, math.Round(p.lon*1e6) / 1e6}
+	}
+	out := browserTrip{From: browserWaypoint{point(route.first.point), names[0]}, Bands: [2]float64{style.lowWhKM, style.highWhKM}}
+	if route.last != nil && route.last != route.first {
+		out.To = &browserWaypoint{point(route.last.point), names[1]}
+	}
+	if !route.started.IsZero() {
+		out.Started = route.started.In(zone).Format("2006-01-02 15:04")
+	}
+	if !route.ended.IsZero() {
+		out.Ended = route.ended.In(zone).Format("2006-01-02 15:04")
+	}
+	var last gpsFix
+	for _, leg := range legs {
+		n := len(out.Segments)
+		if n == 0 || out.Segments[n-1].Band != leg.band || leg.from != last {
+			out.Segments = append(out.Segments, browserSegment{Band: leg.band, Points: [][2]float64{point(leg.from.point)}})
+			n++
+		}
+		out.Segments[n-1].Points = append(out.Segments[n-1].Points, point(leg.to.point))
+		last = leg.to
+	}
+	return out
+}
+
+func (s *usageStore) saveTripMap(now time.Time, token string, data []byte) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(tripMapsBucket)
+		cursor := bucket.Cursor()
+		expired := []byte(fmt.Sprintf("%016x.", now.Unix()))
+		// The timestamp prefix lets us delete expired links in expiry order.
+		var stale []string
+		for key, _ := cursor.First(); key != nil && bytes.Compare(key, expired) < 0; key, _ = cursor.Next() {
+			stale = append(stale, string(key))
+		}
+		for _, key := range stale {
+			if err := bucket.Delete([]byte(key)); err != nil {
+				return err
+			}
+		}
+		return bucket.Put([]byte(token), data)
+	})
+}
+
+func (s *usageStore) readTripMap(token string, now time.Time, includeData bool) (data []byte, found bool, err error) {
+	if len(token) < 43 || len(token) > 128 || token[16] != '-' {
+		return nil, false, nil
+	}
+	expires, err := strconv.ParseInt(token[:16], 16, 64)
+	if err != nil || expires <= now.Unix() {
+		return nil, false, nil
+	}
+	err = s.db.View(func(tx *bolt.Tx) error {
+		raw := tx.Bucket(tripMapsBucket).Get([]byte(token))
+		found = raw != nil
+		if found && includeData {
+			data = bytes.Clone(raw)
+		}
+		return nil
+	})
+	return data, found, err
+}
+
+func (p *tripMapPages) register(mux *http.ServeMux) {
+	for name, kind := range map[string]string{
+		"leaflet.js": "text/javascript; charset=utf-8", "trip.js": "text/javascript; charset=utf-8",
+		"leaflet.css": "text/css; charset=utf-8", "trip.css": "text/css; charset=utf-8",
+		"leaflet.LICENSE": "text/plain; charset=utf-8",
+	} {
+		mux.HandleFunc("GET /trip-maps/assets/"+name, func(w http.ResponseWriter, r *http.Request) {
+			serveTripMapAsset(w, r, name, kind)
+		})
+	}
+	mux.HandleFunc("GET /trip-maps/{token}/{$}", p.servePage)
+	mux.HandleFunc("GET /trip-maps/{token}/data.json", p.serveData)
+	if p.tileURL != "" && p.tileURL != osmTiles {
+		mux.HandleFunc("GET /trip-maps/{token}/tiles/{z}/{x}/{y}", p.serveTile)
+	}
+}
+
+func serveTripMapAsset(w http.ResponseWriter, r *http.Request, name, kind string) {
+	raw, err := tripMapAssets.ReadFile("webmap/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write(raw)
+}
+
+func (p *tripMapPages) routeData(w http.ResponseWriter, r *http.Request, includeData bool) ([]byte, bool) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	data, found, err := p.store.readTripMap(r.PathValue("token"), time.Now(), includeData)
+	if err != nil {
+		http.Error(w, "路线暂时无法读取", http.StatusServiceUnavailable)
+	} else if !found {
+		http.Error(w, "行程地图链接无效或已过期，请重新查询最近行程。", http.StatusNotFound)
+	}
+	return data, err == nil && found
+}
+
+func (p *tripMapPages) servePage(w http.ResponseWriter, r *http.Request) {
+	if _, ok := p.routeData(w, r, false); !ok {
+		return
+	}
+	body, err := tripMapAssets.ReadFile("webmap/index.html")
+	if err != nil {
+		http.Error(w, "地图页面暂时无法加载", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Referrer-Policy", "origin")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://tile.openstreetmap.org data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+	w.Write(body)
+}
+
+func (p *tripMapPages) serveData(w http.ResponseWriter, r *http.Request) {
+	data, ok := p.routeData(w, r, true)
+	if !ok {
+		return
+	}
+	view := struct {
+		Route       json.RawMessage `json:"route"`
+		Tiles       string          `json:"tiles"`
+		Attribution string          `json:"attribution"`
+		NativeZoom  int             `json:"nativeZoom"`
+	}{Route: data, Tiles: osmTiles, Attribution: "© OpenStreetMap contributors", NativeZoom: 19}
+	if p.tileURL != "" && p.tileURL != osmTiles {
+		view.Tiles = "./tiles/{z}/{x}/{y}"
+		view.Attribution = p.tileAttribution
+		view.NativeZoom = p.tileMaxZoom
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	json.NewEncoder(w).Encode(view)
+}
+
+var mapTileClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func (p *tripMapPages) serveTile(w http.ResponseWriter, r *http.Request) {
+	if _, ok := p.routeData(w, r, false); !ok {
+		return
+	}
+	z, zErr := strconv.Atoi(r.PathValue("z"))
+	x, xErr := strconv.Atoi(r.PathValue("x"))
+	y, yErr := strconv.Atoi(r.PathValue("y"))
+	if zErr != nil || xErr != nil || yErr != nil || z < 0 || z > p.tileMaxZoom || x < 0 || y < 0 || x >= 1<<z || y >= 1<<z {
+		http.NotFound(w, r)
+		return
+	}
+	upstream := strings.NewReplacer("{z}", strconv.Itoa(z), "{x}", strconv.Itoa(x), "{y}", strconv.Itoa(y)).Replace(p.tileURL)
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream, nil)
+	if err != nil {
+		http.Error(w, "底图暂不可用", http.StatusBadGateway)
+		return
+	}
+	req.Header.Set("User-Agent", "TeslaMate-Message-Push route viewer")
+	res, err := mapTileClient.Do(req)
+	if err != nil {
+		http.Error(w, "底图暂不可用", http.StatusBadGateway)
+		return
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		http.Error(w, "底图暂不可用", http.StatusBadGateway)
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	cfg, kind, decodeErr := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || decodeErr != nil || cfg.Width != tileSize || cfg.Height != tileSize || (kind != "png" && kind != "jpeg") {
+		http.Error(w, "底图暂不可用", http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "image/"+kind)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write(data)
+}
+
+func parseTripMapPublicURL(raw string) (string, error) {
+	endpoint, err := url.Parse(raw)
+	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" ||
+		(endpoint.Scheme != "https" && endpoint.Scheme != "http") {
+		return "", fmt.Errorf("TRIP_MAP_PUBLIC_URL must be a reachable HTTP(S) base URL")
+	}
+	return strings.TrimRight(endpoint.String(), "/"), nil
+}

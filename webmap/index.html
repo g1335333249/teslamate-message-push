@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TeslaMate 行程地图</title>
+  <link rel="stylesheet" href="../assets/leaflet.css">
+  <link rel="stylesheet" href="../assets/trip.css">
+  <script defer src="../assets/leaflet.js"></script>
+  <script defer src="../assets/trip.js"></script>
+</head>
+<body>
+  <header class="trip-header">
+    <div class="trip-title">
+      <h1>行程地图</h1>
+      <p id="trip-time"></p>
+    </div>
+    <div id="stops" class="stops" hidden>
+      <div class="stop"><span class="pin pin-start" aria-hidden="true">A</span><span id="start-place"></span></div>
+      <div id="end-stop" class="stop" hidden><span class="pin pin-end" aria-hidden="true">B</span><span id="end-place"></span></div>
+    </div>
+  </header>
+  <main class="map-area">
+    <div id="map" aria-label="实际行驶路线地图"></div>
+    <p id="map-status" class="map-status" role="status">正在加载路线…</p>
+    <div id="legend" class="legend" hidden aria-label="路线能耗图例"></div>
+    <button id="fit-route" class="fit-route" type="button" hidden>回到路线</button>
+  </main>
+</body>
+</html>

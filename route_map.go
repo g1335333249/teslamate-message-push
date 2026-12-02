@@ -46,6 +46,7 @@ type mapStyle struct {
 	lowWhKM, highWhKM    float64
 	tileMaxZoom          int
 	amap                 *amapClient
+	pages                *tripMapPages
 }
 
 type mapViewport struct {

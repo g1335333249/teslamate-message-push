@@ -64,8 +64,9 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 	if requireImage && imageKey == "" {
 		return fmt.Errorf("no Feishu image key for sample trip")
 	}
+	var names [2]string
 	if placeNames != nil {
-		names := <-placeNames
+		names = <-placeNames
 		places := "A 起点 · " + names[0]
 		if item.kind == driveEnd {
 			places += "\nB 终点 · " + names[1]
@@ -85,7 +86,7 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 	if note != "" {
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(note)})
 	}
-	if buttons := routeMapButtons(route.first, route.last, style.amap); len(buttons) > 0 {
+	if buttons := routeMapButtons(route, legs, names, style); len(buttons) > 0 {
 		card.Elements = append(card.Elements, cardElement{Tag: "action", Actions: buttons})
 	}
 	return f.sendCard(ctx, card)
@@ -117,8 +118,12 @@ func routeEnergyLegend(style mapStyle) string {
 		style.lowWhKM, style.lowWhKM, style.highWhKM, style.highWhKM)
 }
 
-func routeMapButtons(first, last *gpsFix, amap *amapClient) []cardElement {
+func routeMapButtons(route *tripMap, legs []energyLeg, names [2]string, style mapStyle) []cardElement {
 	var buttons []cardElement
+	if link, ok := style.pages.button(route, legs, names, style); ok {
+		buttons = append(buttons, link)
+	}
+	first, last := route.first, route.last
 	if first == last {
 		last = nil
 	}
@@ -131,7 +136,7 @@ func routeMapButtons(first, last *gpsFix, amap *amapClient) []cardElement {
 		}
 		p := point.fix.point
 		link := fmt.Sprintf("https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=16/%.6f/%.6f", p.lat, p.lon, p.lat, p.lon)
-		if amap != nil && gcj02(p) != p {
+		if style.amap != nil && gcj02(p) != p {
 			params := url.Values{"position": {mapLocation(p)}, "coordinate": {"wgs84"}, "name": {point.label}, "src": {"teslamate-message-push"}}
 			link = "https://uri.amap.com/marker?" + params.Encode()
 		}

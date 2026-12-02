@@ -246,6 +246,7 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 	if d.origin != "" || d.destination != "" || first != nil {
 		placeNames = startTripPlaceLookup(ctx, style.amap, first, last, d.origin, d.destination)
 	}
+	legs, _ := d.route.energyLegs(style.lowWhKM, style.highWhKM)
 
 	switch {
 	case first == nil:
@@ -253,7 +254,6 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 	case app == nil:
 		elements = append(elements, cardNote("已记录起终点位置。飞书地图图片需要应用的图片上传权限。"))
 	default:
-		legs, _ := d.route.energyLegs(style.lowWhKM, style.highWhKM)
 		imageKey, attribution, err := app.uploadRoute(ctx, d.route, legs, style)
 		if err != nil {
 			log.Printf("history map unavailable for drive %d: %v", d.id, err)
@@ -275,13 +275,14 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 			}
 		}
 	}
-	if buttons := routeMapButtons(first, last, style.amap); len(buttons) > 0 {
-		elements = append(elements, cardElement{Tag: "action", Actions: buttons})
-	}
+	var names [2]string
 	if placeNames != nil {
-		names := <-placeNames
+		names = <-placeNames
 		places := "A 起点 · " + names[0] + "\nB 终点 · " + names[1]
 		elements = append([]cardElement{{Tag: "div", Text: plain(places)}}, elements...)
+	}
+	if buttons := routeMapButtons(&d.route, legs, names, style); len(buttons) > 0 {
+		elements = append(elements, cardElement{Tag: "action", Actions: buttons})
 	}
 	return elements
 }
