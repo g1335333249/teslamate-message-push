@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/url"
 	"time"
 )
 
@@ -34,6 +35,18 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 		}
 	}
 	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(details)})
+	if style.amap != nil && route.first != nil && !requireImage {
+		last := route.last
+		if last == route.first {
+			last = nil
+		}
+		names := tripPlaceNames(ctx, style.amap, route.first, last, "", "")
+		places := "A 起点 · " + names[0]
+		if item.kind == driveEnd {
+			places += "\nB 终点 · " + names[1]
+		}
+		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(places)})
+	}
 
 	var imageKey, note string
 	switch {
@@ -68,14 +81,14 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 	if note != "" {
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(note)})
 	}
-	if buttons := routeMapButtons(route.first, route.last); len(buttons) > 0 {
+	if buttons := routeMapButtons(route.first, route.last, style.amap); len(buttons) > 0 {
 		card.Elements = append(card.Elements, cardElement{Tag: "action", Actions: buttons})
 	}
 	return f.sendCard(ctx, card)
 }
 
 func (f *feishuImages) uploadRoute(ctx context.Context, route tripMap, legs []energyLeg, style mapStyle) (key, attribution string, err error) {
-	image, hasTiles, err := renderRoute(ctx, route, legs, style)
+	image, attribution, err := renderRoute(ctx, route, legs, style)
 	if err != nil {
 		return "", "", err
 	}
@@ -86,10 +99,13 @@ func (f *feishuImages) uploadRoute(ctx context.Context, route tripMap, legs []en
 	if err != nil {
 		return "", "", err
 	}
-	if hasTiles {
-		return key, style.attribution, nil
+	if attribution == "" {
+		attribution = "GPS 轨迹示意图"
+		if style.amap != nil || style.tileURL != "" {
+			attribution = "道路底图暂不可用 · " + attribution
+		}
 	}
-	return key, "GPS 轨迹示意图", nil
+	return key, attribution, nil
 }
 
 func routeEnergyLegend(style mapStyle) string {
@@ -97,7 +113,7 @@ func routeEnergyLegend(style mapStyle) string {
 		style.lowWhKM, style.lowWhKM, style.highWhKM, style.highWhKM)
 }
 
-func routeMapButtons(first, last *gpsFix) []cardElement {
+func routeMapButtons(first, last *gpsFix, amap *amapClient) []cardElement {
 	var buttons []cardElement
 	if first == last {
 		last = nil
@@ -110,9 +126,14 @@ func routeMapButtons(first, last *gpsFix) []cardElement {
 			continue
 		}
 		p := point.fix.point
+		link := fmt.Sprintf("https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=16/%.6f/%.6f", p.lat, p.lon, p.lat, p.lon)
+		if amap != nil && gcj02(p) != p {
+			params := url.Values{"position": {mapLocation(p)}, "coordinate": {"wgs84"}, "name": {point.label}, "src": {"teslamate-message-push"}}
+			link = "https://uri.amap.com/marker?" + params.Encode()
+		}
 		buttons = append(buttons, cardElement{
 			Tag: "button", Type: "default", Text: plain(point.label),
-			URL: fmt.Sprintf("https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=16/%.6f/%.6f", p.lat, p.lon, p.lat, p.lon),
+			URL: link,
 		})
 	}
 	return buttons
@@ -120,9 +141,13 @@ func routeMapButtons(first, last *gpsFix) []cardElement {
 
 func sampleTripEvent(now time.Time, style mapStyle) event {
 	route := &tripMap{started: now.Add(-10 * time.Minute), ended: now}
-	previous := gpsFix{coordinate{0, 0}, route.started}
+	var origin coordinate
+	if style.amap != nil || style.tileURL != "" {
+		origin = coordinate{lat: 31.226, lon: 121.468}
+	}
+	previous := gpsFix{origin, route.started}
 	for step := 1; step <= 10; step++ {
-		next := gpsFix{coordinate{float64(step%3) * 0.001, float64(step) * 0.002}, route.started.Add(time.Duration(step) * time.Minute)}
+		next := gpsFix{coordinate{origin.lat + float64(step%3)*0.001, origin.lon + float64(step)*0.002}, route.started.Add(time.Duration(step) * time.Minute)}
 		km := distanceKM(previous.point, next.point)
 		rate := style.lowWhKM * 0.7
 		if step <= 3 {

@@ -162,7 +162,7 @@ func TestConfiguredMapTiles(t *testing.T) {
 	style := mapStyle{tileURL: server.URL + "/{z}/{x}/{y}.png", attribution: "Test Map", lowWhKM: 150, highWhKM: 220}
 	route := sampleTripEvent(time.Now(), style).route
 	legs, _ := route.energyLegs(style.lowWhKM, style.highWhKM)
-	if _, hasTiles, err := renderRoute(t.Context(), *route, legs, style); err != nil || !hasTiles {
-		t.Fatalf("expected rendered tiles: hasTiles=%v, err=%v", hasTiles, err)
+	if _, attribution, err := renderRoute(t.Context(), *route, legs, style); err != nil || attribution != style.attribution {
+		t.Fatalf("expected rendered tiles: attribution=%q, err=%v", attribution, err)
 	}
 }

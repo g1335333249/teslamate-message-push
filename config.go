@@ -261,6 +261,14 @@ func loadMapStyle() (mapStyle, error) {
 		attribution: strings.TrimSpace(os.Getenv("TRIP_MAP_ATTRIBUTION")),
 		lowWhKM:     150, highWhKM: 220,
 	}
+	if key := strings.TrimSpace(os.Getenv("AMAP_WEB_API_KEY")); key != "" {
+		style.amap = &amapClient{baseURL: amapBaseURL, key: key}
+	}
+	tileMaxZoom, err := integerEnv("TRIP_MAP_TILE_MAX_ZOOM", 19, 1, 22)
+	if err != nil {
+		return mapStyle{}, err
+	}
+	style.tileMaxZoom = tileMaxZoom
 	if style.tileURL != "" {
 		replace := strings.NewReplacer("{z}", "0", "{x}", "0", "{y}", "0")
 		parsed, err := url.Parse(replace.Replace(style.tileURL))

@@ -64,7 +64,6 @@ func start(ctx context.Context, testFeishu, testTripCard, testReportCard, testSe
 		if err != nil {
 			return err
 		}
-		style.tileURL = ""
 		if err := destination.sendTrip(ctx, sampleTripEvent(time.Now(), style), style, true); err != nil {
 			return err
 		}

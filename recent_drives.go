@@ -188,7 +188,7 @@ func appendRecentDrives(ctx context.Context, card *feishuCard, db *sql.DB, selec
 			card.Elements = append(card.Elements, cardElement{Tag: "hr"})
 		}
 		card.Elements = append(card.Elements, historicalDriveMetrics(drive, zone)...)
-		mapCtx, stopMap := context.WithTimeout(ctx, 6*time.Second)
+		mapCtx, stopMap := context.WithTimeout(ctx, 9*time.Second)
 		card.Elements = append(card.Elements, historicalRouteElements(mapCtx, drive, style, app)...)
 		stopMap()
 	}
@@ -242,17 +242,9 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 	if first == last {
 		last = nil
 	}
-	endpoint := func(name string, fix *gpsFix) string {
-		if name != "" {
-			return name
-		}
-		if fix != nil {
-			return fmt.Sprintf("%.5f, %.5f", fix.point.lat, fix.point.lon)
-		}
-		return "暂无定位"
-	}
 	if d.origin != "" || d.destination != "" || first != nil {
-		places := "A 起点 · " + endpoint(d.origin, first) + "\nB 终点 · " + endpoint(d.destination, last)
+		names := tripPlaceNames(ctx, style.amap, first, last, d.origin, d.destination)
+		places := "A 起点 · " + names[0] + "\nB 终点 · " + names[1]
 		elements = append(elements, cardElement{Tag: "div", Text: plain(places)})
 	}
 
@@ -284,7 +276,7 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 			}
 		}
 	}
-	if buttons := routeMapButtons(first, last); len(buttons) > 0 {
+	if buttons := routeMapButtons(first, last, style.amap); len(buttons) > 0 {
 		elements = append(elements, cardElement{Tag: "action", Actions: buttons})
 	}
 	return elements

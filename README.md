@@ -69,7 +69,9 @@ docker compose logs -f teslamate-message-push
 
 路线按行程经过时间等分为十段。服务对 MQTT 电池功率积分，计入回收电量，再按观测到的 GPS 距离估算净能耗。绿色低于 150 Wh/km，橙色为 150 Wh/km 起且低于 220 Wh/km，红色为 220 Wh/km 或以上，灰色表示功率或里程数据不足。断线、定位间隔超过 90 秒或明显的定位跳点会在路线中留下断点。MQTT 行程数据保存在内存中，服务重启后只能记录重启以后收到的轨迹，颜色和里程均为估算值。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
-默认地图在本机绘制 GPS 轨迹、起终点和比例尺。若要在图片上显示道路，设置兼容 WGS84 / Web Mercator 的 256 像素 PNG 或 JPEG XYZ 瓦片服务，例如 `TRIP_MAP_TILE_URL=http://tiles:8080/{z}/{x}/{y}.png`，并填写服务要求的 `TRIP_MAP_ATTRIBUTION`。配置后，服务会向瓦片提供方请求覆盖该行程区域的底图。瓦片服务不可用时自动使用轨迹示意图。
+地图按整条轨迹的范围取景，短行程自动放大，比例尺随取景范围调整。要显示国内道路底图并解析地点，可以在高德开放平台申请 **Web 服务 API** Key，在 `.env` 设置 `AMAP_WEB_API_KEY` 后执行 `./update.sh`。服务将 GPS 坐标在本地转换为高德坐标，只向高德请求底图中心和需要解析的起终点，能耗分色轨迹在本机绘制。可用 `--test-trip-card` 预览当前底图配置。[高德静态地图](https://lbs.amap.com/api/webservice/guide/api/staticmaps/) · [高德逆地理编码](https://lbs.amap.com/api/webservice/guide/api/georegeo/)
+
+也支持兼容 WGS84 / Web Mercator 的 256 像素 PNG 或 JPEG XYZ 瓦片服务，例如 `TRIP_MAP_TILE_URL=http://tiles:8080/{z}/{x}/{y}.png`，并填写服务要求的 `TRIP_MAP_ATTRIBUTION`。瓦片原生缩放级别默认最高 19，服务商有其他限制时可设置 `TRIP_MAP_TILE_MAX_ZOOM`。配置两种服务时，国内行程优先使用高德底图，随后尝试已配置的瓦片。底图暂不可用时仍会显示 GPS 路线和起终点链接。
 
 ## 用车总结与哨兵耗电
 
@@ -126,7 +128,7 @@ Compose 的 `usage-data` 卷保存停车掉电、免打扰摘要和飞书已确�
 
 命令后可加车辆 ID，例如 `查车况 1`。查询范围沿用 `CAR_IDS`。历史命令复用现有的 PostgreSQL 只读权限。自动推送继续使用原有的群 Webhook。[飞书接收消息事件](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive)
 
-历史路线图片复用飞书自建应用的 `im:resource` 图片上传权限。起终点默认可用 GPS 坐标和地图链接查看。要在卡片上同时显示 TeslaMate 记录的围栏名或地址，可为只读角色额外授予以下权限。
+历史路线图片复用飞书自建应用的 `im:resource` 图片上传权限。起终点优先显示 TeslaMate 记录的围栏名或地址，缺少时可用高德逆地理编码补齐。若数据库角色也需要读取 TeslaMate 记录的地点，可额外授予以下只读权限。地点暂时无法识别时，卡片仍保留起终点地图按钮。
 
 ```sql
 GRANT SELECT ON TABLE public.geofences, public.addresses TO teslamate_report;
@@ -156,6 +158,8 @@ Compose 的容器健康检查探测 `/healthz`，可通过 Docker 容器状态�
 | `QUIET_MODE` | 默认 `digest`，并入每日摘要。用 `mute` 直接静默常规通知。 |
 | `FEISHU_COMMAND_CHAT_IDS` | 允许主动查询的群 ID，逗号分隔。留空时关闭群内查询。 |
 | `MQTT_POWER_UNIT` | 默认使用 TeslaMate 的 `kw`。如果数据源上报瓦特，设为 `w`。[TeslaMate MQTT 自动发现的功率单位](https://github.com/teslamate-org/teslamate/blob/main/elixir/lib/teslamate/mqtt/pubsub/home_assistant.ex) |
+| `AMAP_WEB_API_KEY` | 可选，高德 Web 服务 API Key，启用国内道路底图与缺失地点的逆地理编码。 |
+| `TRIP_MAP_TILE_MAX_ZOOM` | XYZ 瓦片原生缩放级别上限，默认 `19`。短行程可在原生底图上继续放大。 |
 | `TRIP_ENERGY_LOW_WH_KM`、`TRIP_ENERGY_HIGH_WH_KM` | 绿色和红色的分界值，默认分别为 `150`、`220` Wh/km。 |
 | `TESLAMATE_DATABASE_URL` | TeslaMate PostgreSQL 只读连接串。配置后启用日报、周报和月报。 |
 | `REPORT_TIMEZONE` | 用车报告和 Compose 容器应用日志的时区，默认 `Asia/Shanghai`。 |
