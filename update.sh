@@ -18,7 +18,7 @@ main() {
     git pull --ff-only
 
     printf '构建镜像…\n'
-    docker compose build "$service"
+    GOPROXY_DEFAULT=https://goproxy.cn docker compose build "$service"
 
     printf '启动服务并等待容器进入运行状态…\n'
     docker compose up -d --no-build --wait --wait-timeout 60 "$service"

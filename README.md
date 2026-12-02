@@ -35,7 +35,9 @@ docker compose logs -f teslamate-message-push
 ./update.sh
 ```
 
-脚本拉取当前分支的上游更新，构建镜像，启动推送容器并显示状态。拉取或构建失败时会停止，已有容器可继续运行。脚本沿用现有 `.env` 和 `usage-data` 卷。如果服务器需要 Go 模块镜像源，把 `GOPROXY=https://goproxy.cn` 写进 `.env`，后续更新会自动读取。
+脚本拉取当前分支的上游更新，构建镜像，启动推送容器并显示状态。拉取或构建失败时会停止，已有容器可继续运行。脚本沿用现有 `.env` 和 `usage-data` 卷。
+
+脚本构建时默认从 `https://goproxy.cn` 下载 Go 模块。要换源，可在 `.env` 中设置 `GOPROXY`，或使用 `GOPROXY=镜像地址 ./update.sh` 单次指定。直接执行 `docker compose build` 时默认使用 Go 官方代理。
 
 ## 启用行程地图
 

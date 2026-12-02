@@ -3,7 +3,7 @@ services:
     build:
       context: .
       args:
-        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+        GOPROXY: ${GOPROXY:-${GOPROXY_DEFAULT:-https://proxy.golang.org,direct}}
     restart: unless-stopped
     environment:
       FEISHU_WEBHOOK_URL: ${FEISHU_WEBHOOK_URL:?Set FEISHU_WEBHOOK_URL in .env}
