@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"flag"
 	"fmt"
 	"log"
@@ -89,7 +90,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	var background sync.WaitGroup
 	var trackerMu sync.Mutex
 	reportsEnabled := cfg.postgres != ""
-	sentryEnabled := len(cfg.events) == 0 || cfg.events[sentryEnergy]
+	sentryEnabled := cfg.eventEnabled(sentryEnergy)
 	trackSentry := reportsEnabled || sentryEnabled
 	var store *usageStore
 	if trackSentry {
@@ -99,9 +100,13 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			return fmt.Errorf("open local usage database: %w", err)
 		}
 	}
+	var db *sql.DB
 	defer func() {
 		cancel()
 		background.Wait()
+		if db != nil {
+			db.Close()
+		}
 		if store != nil {
 			trackerMu.Lock()
 			defer trackerMu.Unlock()
@@ -109,19 +114,18 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		}
 	}()
 	if reportsEnabled {
-		db, err := openTeslaMateDB(cfg.postgres)
+		var err error
+		db, err = openTeslaMateDB(cfg.postgres)
 		if err != nil {
 			return err
 		}
 		activated, err := store.activateReports(cfg.reportZone.String(), midnight(time.Now().In(cfg.reportZone)))
 		if err != nil {
-			db.Close()
 			return fmt.Errorf("initialize usage reports: %w", err)
 		}
 		background.Add(1)
 		go func() {
 			defer background.Done()
-			defer db.Close()
 			runUsageReports(ctx, cfg, store, db, destination, activated)
 		}()
 		log.Printf("usage reports scheduled at 10:00 in %s", cfg.reportZone)
@@ -135,6 +139,21 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			case <-ctx.Done():
 				return
 			case item := <-pending:
+				if item.charge != nil {
+					if db != nil {
+						queryCtx, cancelQuery := context.WithTimeout(ctx, 2*time.Second)
+						err := addChargeDetails(queryCtx, db, item.carID, item.charge)
+						cancelQuery()
+						if err != nil && ctx.Err() == nil {
+							log.Printf("read charging session for car %d: %v", item.carID, err)
+						}
+					}
+					if item.charge.interrupted() && cfg.eventEnabled(chargeInterrupted) {
+						item.kind = chargeInterrupted
+					} else if !cfg.eventEnabled(chargeEnd) {
+						continue
+					}
+				}
 				if err := destination.sendEvent(ctx, item, cfg.mapStyle); err != nil && ctx.Err() == nil {
 					log.Printf("delivery failed for car %d (%s): %v", item.carID, item.kind, err)
 				}
@@ -142,8 +161,32 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		}
 	}()
 
-	trackTrips := len(cfg.events) == 0 || cfg.events[driveStart] || cfg.events[driveEnd]
+	trackTrips := cfg.eventEnabled(driveStart) || cfg.eventEnabled(driveEnd)
+	trackCharges := cfg.eventEnabled(chargeEnd) || cfg.eventEnabled(chargeInterrupted)
+	trackParking := cfg.eventEnabled(parkingSafety)
+	trackTires := cfg.eventEnabled(tirePressure)
 	fields := append([]string(nil), vehicleTopics...)
+	tracker := tracker{cars: make(map[int]*vehicle), threshold: cfg.lowBatteryPct, trackTrips: trackTrips,
+		powerScale: cfg.powerScale, trackCharges: trackCharges}
+	if trackCharges {
+		fields = append(fields, "charging_state", "charge_limit_soc", "charge_energy_added", "scheduled_charging_start_time", "plugged_in")
+	}
+	if trackParking {
+		tracker.parkingDelay = cfg.parkingDelay
+		fields = append(fields, "is_user_present")
+		for _, sensor := range parkingSensors {
+			fields = append(fields, sensor.topic)
+		}
+	}
+	if trackTires {
+		for _, wheel := range tireWheels {
+			fields = append(fields, "tpms_pressure_"+wheel.key, "tpms_soft_warning_"+wheel.key)
+		}
+	}
+	if len(cfg.geofences) > 0 && cfg.eventEnabled(geofenceChange) {
+		tracker.geofences = cfg.geofences
+		fields = append(fields, "geofence")
+	}
 	if trackSentry {
 		fields = append(fields, "sentry_mode")
 	}
@@ -166,11 +209,10 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	if clientID == "" {
 		clientID = "tm-push-" + rand.Text()[:12]
 	}
-	tracker := tracker{cars: make(map[int]*vehicle), threshold: cfg.lowBatteryPct, trackTrips: trackTrips, powerScale: cfg.powerScale}
 	sentryWatches := make(map[int]*sentryWatch)
 	dispatch := func(items []event) {
 		for _, item := range items {
-			if len(cfg.events) != 0 && !cfg.events[item.kind] {
+			if !cfg.eventEnabled(item.kind) && !(item.charge != nil && cfg.eventEnabled(chargeInterrupted)) {
 				continue
 			}
 			select {
@@ -180,7 +222,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			}
 		}
 	}
-	if trackTrips || trackSentry {
+	if trackTrips || trackSentry || trackCharges || trackParking || trackTires {
 		background.Add(1)
 		go func() {
 			defer background.Done()
@@ -225,6 +267,10 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			trackerMu.Lock()
 			clear(sentryWatches)
 			for _, car := range tracker.cars {
+				car.parking = parkingWatch{notified: car.parking.notified}
+				car.charge = chargeWatch{}
+				car.tires = tireWatch{}
+				car.geofence = nil
 				if car.active != nil {
 					car.active.breakTrace()
 				}

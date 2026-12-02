@@ -7,10 +7,20 @@
 | `drive_start` | 车辆进入行驶状态，发送起点地图卡片 |
 | `drive_end` | 车辆离开行驶状态，发送分色轨迹、记录时长和 GPS 估算里程 |
 | `charge_start` | 车辆进入充电状态 |
-| `charge_end` | 车辆离开充电状态，包括停止充电 |
+| `charge_end` | 充电结束时发送小结，展示已知的起止电量、目标电量、充入电量与用时 |
+| `charge_interrupted` | 充电中出现无供电，或停止充电时已知电量仍低于目标值 |
 | `low_battery` | 电量从阈值以上降到阈值或以下，默认 20% |
 | `update_available` | 软件更新状态由无更新变为有更新 |
 | `sentry_energy` | 停车且开启哨兵期间，电量每累计下降到提醒阈值 |
+| `parking_safety` | 停车后默认等待 5 分钟，提醒仍未上锁或未关的车门、车窗和前后备厢 |
+| `tire_pressure` | 车辆新上报胎压告警时显示对应车轮与最近读数 |
+| `geofence` | 到达或离开 `GEOFENCE_NAMES` 中指定的 TeslaMate 地理围栏 |
+
+停车安全提醒在同一次停车期间最多发送一次。车辆上报有人在车内时暂停计时，人员离开后重新计时。同一车轮的胎压异常在恢复后可以再次触发，短时间内多个车轮的告警合并为一张卡片。
+
+充电中断使用橙色卡片，替代同一次充电的常规结束卡片。车辆已上报完成、已达到目标、已拔枪或正在等待下一次预约充电时，按常规结束处理。手动停止和车辆设置导致的停止也可能低于目标值，卡片显示车辆上报的状态。配置 `TESLAMATE_DATABASE_URL` 后，充电小结优先使用匹配的 TeslaMate 记录，数据库暂时不可用时使用 MQTT 观测数据。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
+
+地点提醒按需启用。在 TeslaMate 中创建地理围栏，再在 `.env` 填写 `GEOFENCE_NAMES=家,公司`，名称需和 TeslaMate 中一致。如果已经设置了 `EVENTS`，同时在列表里加入 `geofence`。首次收到的围栏名称用于建立位置基线。
 
 ## Docker Compose 部署
 
@@ -75,6 +85,8 @@ GRANT SELECT ON TABLE public.cars, public.settings, public.drives, public.positi
 
 默认使用 `Asia/Shanghai`，可通过 `REPORT_TIMEZONE` 更改。各周期独立调度，同一天到期时都会发送。卡片按车辆报告行驶里程、时长、行程数、估算净耗电、平均能耗、充电次数、充入电量和已观测到的哨兵停车掉电。净耗电沿用 TeslaMate 按续航差和车辆效率计算的口径。跨边界的行程和充电按重叠时长分摊，仍进行中的记录只采用当时数据库已有的样本。[TeslaMate 行程面板](https://github.com/teslamate-org/teslamate/blob/main/grafana/dashboards/drives.json)
 
+周报和月报对比上一周或上一月的里程、平均能耗和已记录的哨兵停车掉电。缺少哨兵掉电记录时卡片标明缺少记录。已有充电费用时显示记账金额与覆盖次数，费用和里程均完整时显示本期充电费用除以本期行驶里程得到的每百公里费用。金额沿用 TeslaMate 中记录的币种。
+
 可以用群 Webhook 发送一张演示总结卡片，预览分栏和指标排版。演示使用模拟数据，无需 PostgreSQL 连接，也不会计入定时发送记录。
 
 ```sh
@@ -100,8 +112,10 @@ Compose 的 `usage-data` 卷保存哨兵掉电和飞书已确认的发送记录�
 | `MQTT_CLIENT_ID` | MQTT 客户端 ID。留空时自动生成。 |
 | `MQTT_NAMESPACE` | 如果 TeslaMate 配置了 MQTT 命名空间，填入相同值。 |
 | `CAR_IDS` | 逗号分隔的 TeslaMate 车辆 ID，例如 `1,2`。留空时监听全部车辆。 |
-| `EVENTS` | 逗号分隔的事件配置值，例如 `drive_end,charge_end,low_battery`。留空时启用全部事件。 |
+| `EVENTS` | 逗号分隔的事件配置值，例如 `drive_end,charge_end,charge_interrupted,low_battery`。留空时启用常规和安全提醒。地点提醒还需要 `GEOFENCE_NAMES`。 |
 | `LOW_BATTERY_PERCENT` | 低电量阈值，范围 `1` 到 `99`。 |
+| `PARKING_ALERT_DELAY_MINUTES` | 停车安全提醒的等待时间，默认 `5` 分钟，范围 `1` 到 `120`。 |
+| `GEOFENCE_NAMES` | 逗号分隔的 TeslaMate 围栏名称，例如 `家,公司`。留空时关闭地点提醒。 |
 | `MQTT_POWER_UNIT` | 默认使用 TeslaMate 的 `kw`。如果数据源上报瓦特，设为 `w`。[TeslaMate MQTT 自动发现的功率单位](https://github.com/teslamate-org/teslamate/blob/main/elixir/lib/teslamate/mqtt/pubsub/home_assistant.ex) |
 | `TRIP_ENERGY_LOW_WH_KM`、`TRIP_ENERGY_HIGH_WH_KM` | 绿色和红色的分界值，默认分别为 `150`、`220` Wh/km。 |
 | `TESLAMATE_DATABASE_URL` | TeslaMate PostgreSQL 只读连接串。配置后启用日报、周报和月报。 |

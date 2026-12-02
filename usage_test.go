@@ -30,6 +30,9 @@ func TestReportWindows(t *testing.T) {
 		if !previous.sendAt.Before(w.sendAt) {
 			t.Fatalf("%s was picked before 10:00", tc.kind)
 		}
+		if got := w.previous(); got != previous || !got.end.Equal(w.start) {
+			t.Fatalf("%s comparison is not the immediately preceding period: %+v", tc.kind, got)
+		}
 	}
 	ny, err := time.LoadLocation("America/New_York")
 	if err != nil {
@@ -38,6 +41,32 @@ func TestReportWindows(t *testing.T) {
 	dst := latestReport(daily, time.Date(2026, 3, 8, 10, 0, 0, 0, ny))
 	if dst.end.Sub(dst.start) != 23*time.Hour || dst.start.Hour() != 10 || dst.end.Hour() != 10 {
 		t.Fatalf("report must follow the local calendar across DST: %+v", dst)
+	}
+}
+
+func TestUsageComparisonAndCostCoverage(t *testing.T) {
+	current := vehicleUsage{id: 1, drives: 3, distanceDrives: 3, energyDrives: 3,
+		distanceKM: 100, energyDistanceKM: 100, energyWithDistanceKWh: 16,
+		charges: 2, costCharges: 1, chargeCost: 14.5}
+	previous := vehicleUsage{id: 1, drives: 2, distanceDrives: 2, energyDrives: 2,
+		distanceKM: 80, energyDistanceKM: 80, energyWithDistanceKWh: 14.4}
+	w := latestReport(weekly, time.Date(2026, 6, 8, 10, 0, 0, 0, time.UTC))
+	card := formatUsageReport(w, []vehicleUsage{current}, map[int]int{1: 2}, nil,
+		newUsageComparison([]vehicleUsage{previous}, map[int]int{1: 4}))
+	if changes := card.Elements[5].Content; changes != "**较上周**\n行驶里程 +20.00 km\n平均能耗 -20 Wh/km\n哨兵停车掉电 -2 个百分点" {
+		t.Fatalf("wrong week-over-week figures: %s", changes)
+	}
+	columns := card.Elements[4].Columns
+	if !strings.Contains(columns[0].Elements[0].Content, "费用覆盖 1/2 次充电") || !strings.Contains(columns[1].Elements[0].Content, "暂无完整数据") {
+		t.Fatalf("partial costs were not labeled: %+v", columns)
+	}
+	current.costCharges = 2
+	if got := usageCostMetrics(current).Columns[1].Elements[0].Content; !strings.Contains(got, "14.50 / 100 km") {
+		t.Fatalf("wrong cost per 100 km: %s", got)
+	}
+	current.distanceDrives = 2
+	if got := usageChanges(monthly, current, previous, 2, 0); got != "**较上月**\n哨兵停车掉电上期暂无记录" {
+		t.Fatalf("missing history was displayed as zero: %s", got)
 	}
 }
 
@@ -148,7 +177,7 @@ func TestUsageCardReportsMissingAndEstimatedEnergy(t *testing.T) {
 	card := formatUsageReport(w, []vehicleUsage{
 		{id: 1, name: "测试车", drives: 2, distanceDrives: 2, energyDrives: 1, distanceKM: 12, drivingSeconds: 2400, drivingKWh: 1.5, energyDistanceKM: 10, energyWithDistanceKWh: 1.5, charges: 1, energyCharges: 1, chargedKWh: 5},
 		{id: 2, drives: 1},
-	}, map[int]int{1: 2}, map[int]float64{1: 60})
+	}, map[int]int{1: 2}, map[int]float64{1: 60}, nil)
 	wantRows := []struct {
 		index       int
 		left, right []string
@@ -184,7 +213,7 @@ func TestUsageCardEmptyDayAndPeriodColors(t *testing.T) {
 		palette string
 	}{{daily, "blue"}, {weekly, "turquoise"}, {monthly, "purple"}} {
 		window := latestReport(sample.kind, now)
-		card := formatUsageReport(window, []vehicleUsage{{id: 1}}, nil, nil)
+		card := formatUsageReport(window, []vehicleUsage{{id: 1}}, nil, nil, nil)
 		if card.Header.Template != sample.palette || len(card.Elements) != 3 {
 			t.Fatalf("unexpected empty report layout: %+v", card)
 		}

@@ -2,11 +2,25 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
 
-func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, capacity map[int]float64) feishuCard {
+type usageComparison struct {
+	vehicles map[int]vehicleUsage
+	sentry   map[int]int
+}
+
+func newUsageComparison(rows []vehicleUsage, sentry map[int]int) *usageComparison {
+	comparison := &usageComparison{vehicles: make(map[int]vehicleUsage, len(rows)), sentry: sentry}
+	for _, row := range rows {
+		comparison.vehicles[row.id] = row
+	}
+	return comparison
+}
+
+func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, capacity map[int]float64, comparison *usageComparison) feishuCard {
 	palette := "blue"
 	switch w.kind {
 	case weekly:
@@ -30,7 +44,7 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 	if len(rows) == 0 {
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("未找到所选车辆。")})
 	}
-	var showAllocationNote, showSentryNote bool
+	var showAllocationNote, showSentryNote, showCostNote bool
 	for i, row := range rows {
 		if i > 0 {
 			card.Elements = append(card.Elements, cardElement{Tag: "hr"})
@@ -44,13 +58,23 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 		points := sentry[row.id]
 		if row.drives == 0 && row.charges == 0 && points == 0 {
 			card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("本期暂无行驶、充电或哨兵掉电记录。")})
-			continue
 		}
 		if row.drives > 0 {
 			card.Elements = append(card.Elements, usageDrivingMetrics(row))
 		}
 		if row.charges > 0 || points > 0 {
 			card.Elements = append(card.Elements, usageParkingMetrics(row, points, capacity[row.id]))
+		}
+		if w.kind != daily && row.costCharges > 0 {
+			card.Elements = append(card.Elements, usageCostMetrics(row))
+			showCostNote = true
+		}
+		if comparison != nil {
+			if previous, ok := comparison.vehicles[row.id]; ok {
+				if content := usageChanges(w.kind, row, previous, points, comparison.sentry[row.id]); content != "" {
+					card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: content})
+				}
+			}
 		}
 		showAllocationNote = showAllocationNote || row.drives > 0 || row.charges > 0
 		showSentryNote = showSentryNote || points > 0
@@ -62,6 +86,9 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 	if showSentryNote {
 		notes = append(notes, "哨兵开启期间的掉电可能包含其他停车用电。")
 	}
+	if showCostNote {
+		notes = append(notes, "费用沿用 TeslaMate 记录的币种。每百公里充电费按本期充电支出和行驶里程计算。")
+	}
 	if len(notes) > 0 {
 		card.Elements = append(card.Elements, cardNote(strings.Join(notes, " ")))
 	}
@@ -70,12 +97,8 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 
 func usageDrivingMetrics(row vehicleUsage) cardElement {
 	minutes := int(row.drivingSeconds/60 + 0.5)
-	duration := fmt.Sprintf("%d 分钟", minutes)
-	if minutes >= 60 {
-		duration = fmt.Sprintf("%d 小时 %d 分", minutes/60, minutes%60)
-	}
 	distance := "暂无数据"
-	distanceDetail := fmt.Sprintf("%d 段行程 · %s", row.drives, duration)
+	distanceDetail := fmt.Sprintf("%d 段行程 · %s", row.drives, formatDurationMinutes(minutes))
 	if row.distanceDrives > 0 {
 		distance = fmt.Sprintf("%.2f km", row.distanceKM)
 		if row.distanceDrives < row.drives {
@@ -98,6 +121,54 @@ func usageDrivingMetrics(row vehicleUsage) cardElement {
 		metricColumn("行驶里程", distance, distanceDetail),
 		metricColumn("行驶净耗电", energy, energyDetail),
 	)
+}
+
+func usageCostMetrics(row vehicleUsage) cardElement {
+	detail := fmt.Sprintf("费用覆盖 %d/%d 次充电", row.costCharges, row.charges)
+	per100 := "暂无完整数据"
+	if row.costCharges == row.charges && row.drives == row.distanceDrives && row.distanceKM > 0 {
+		per100 = fmt.Sprintf("%.2f / 100 km", 100*row.chargeCost/row.distanceKM)
+	}
+	return metricRow(
+		metricColumn("已记录充电费用", fmt.Sprintf("%.2f", row.chargeCost), detail),
+		metricColumn("每百公里充电费", per100, ""),
+	)
+}
+
+func usageChanges(kind reportKind, row, previous vehicleUsage, points, previousPoints int) string {
+	var changes []string
+	if (row.drives > 0 || previous.drives > 0) && row.drives == row.distanceDrives && previous.drives == previous.distanceDrives {
+		changes = append(changes, "行驶里程 "+formatUsageDelta(row.distanceKM-previous.distanceKM, 2, "km"))
+	}
+	if row.energyDistanceKM > 0 && previous.energyDistanceKM > 0 &&
+		row.energyDrives == row.drives && previous.energyDrives == previous.drives &&
+		row.distanceDrives == row.drives && previous.distanceDrives == previous.drives {
+		delta := 1000 * (row.energyWithDistanceKWh/row.energyDistanceKM - previous.energyWithDistanceKWh/previous.energyDistanceKM)
+		changes = append(changes, "平均能耗 "+formatUsageDelta(delta, 0, "Wh/km"))
+	}
+	switch {
+	case points > 0 && previousPoints > 0:
+		changes = append(changes, "哨兵停车掉电 "+formatUsageDelta(float64(points-previousPoints), 0, "个百分点"))
+	case points > 0:
+		changes = append(changes, "哨兵停车掉电上期暂无记录")
+	case previousPoints > 0:
+		changes = append(changes, fmt.Sprintf("哨兵停车掉电本期暂无记录，上期 %d 个百分点", previousPoints))
+	}
+	if len(changes) == 0 {
+		return ""
+	}
+	label := "较上周"
+	if kind == monthly {
+		label = "较上月"
+	}
+	return "**" + label + "**\n" + strings.Join(changes, "\n")
+}
+
+func formatUsageDelta(delta float64, decimals int, unit string) string {
+	if math.Round(delta*math.Pow10(decimals)) == 0 {
+		return "持平"
+	}
+	return fmt.Sprintf("%+.*f %s", decimals, delta, unit)
 }
 
 func usageParkingMetrics(row vehicleUsage, points int, capacity float64) cardElement {
@@ -129,7 +200,10 @@ func sampleUsageReport(now time.Time) feishuCard {
 		id: 1, name: "示例车辆 · 演示数据", drives: 32, distanceDrives: 32, energyDrives: 32,
 		distanceKM: 386.42, drivingSeconds: (11*60 + 28) * 60,
 		drivingKWh: 61.52, energyDistanceKM: 386.42, energyWithDistanceKWh: 61.52,
-		charges: 3, energyCharges: 3, chargedKWh: 48.2,
+		charges: 3, energyCharges: 3, chargedKWh: 48.2, costCharges: 3, chargeCost: 53.4,
 	}
-	return formatUsageReport(latestReport(monthly, now), []vehicleUsage{row}, map[int]int{1: 3}, map[int]float64{1: 60})
+	previous := vehicleUsage{id: 1, drives: 24, energyDrives: 24, distanceDrives: 24,
+		distanceKM: 338.22, energyDistanceKM: 338.22, energyWithDistanceKWh: 59.19}
+	return formatUsageReport(latestReport(monthly, now), []vehicleUsage{row}, map[int]int{1: 3}, map[int]float64{1: 60},
+		newUsageComparison([]vehicleUsage{previous}, map[int]int{1: 5}))
 }

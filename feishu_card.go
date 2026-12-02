@@ -1,5 +1,7 @@
 package main
 
+import "fmt"
+
 type cardText struct {
 	Tag     string `json:"tag"`
 	Content string `json:"content"`
@@ -63,4 +65,11 @@ func metricRow(left, right cardColumn) cardElement {
 
 func cardNote(text string) cardElement {
 	return cardElement{Tag: "note", Notes: []cardText{*plain(text)}}
+}
+
+func formatDurationMinutes(minutes int) string {
+	if minutes >= 60 {
+		return fmt.Sprintf("%d 小时 %d 分", minutes/60, minutes%60)
+	}
+	return fmt.Sprintf("%d 分钟", minutes)
 }

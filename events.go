@@ -8,20 +8,25 @@ import (
 )
 
 const (
-	driveStart      = "drive_start"
-	driveEnd        = "drive_end"
-	chargeStart     = "charge_start"
-	chargeEnd       = "charge_end"
-	lowBattery      = "low_battery"
-	updateAvailable = "update_available"
-	sentryEnergy    = "sentry_energy"
+	driveStart        = "drive_start"
+	driveEnd          = "drive_end"
+	chargeStart       = "charge_start"
+	chargeEnd         = "charge_end"
+	chargeInterrupted = "charge_interrupted"
+	lowBattery        = "low_battery"
+	updateAvailable   = "update_available"
+	sentryEnergy      = "sentry_energy"
+	parkingSafety     = "parking_safety"
+	tirePressure      = "tire_pressure"
+	geofenceChange    = "geofence"
 )
 
 var eventTitles = map[string]string{
 	driveStart: "行程开始", driveEnd: "行程结束",
 	chargeStart: "开始充电", chargeEnd: "充电结束",
 	lowBattery: "低电量提醒", updateAvailable: "有软件更新可用",
-	sentryEnergy: "哨兵耗电提醒",
+	sentryEnergy: "哨兵耗电提醒", chargeInterrupted: "充电中断",
+	parkingSafety: "停车安全提醒", tirePressure: "胎压异常", geofenceChange: "地点提醒",
 }
 
 var vehicleTopics = []string{"display_name", "state", "battery_level", "update_available"}
@@ -34,6 +39,10 @@ type event struct {
 	battery *int
 	route   *tripMap
 	sentry  *sentryAlert
+	charge  *chargeSummary
+	parking []string
+	tires   []tireAlert
+	fence   *geofenceAlert
 }
 
 func (e event) vehicleName() string {
@@ -44,6 +53,7 @@ func (e event) vehicleName() string {
 }
 
 type vehicle struct {
+	id              int
 	name            string
 	state           string
 	battery         *int
@@ -53,24 +63,31 @@ type vehicle struct {
 	lastPowerAt     time.Time
 	active          *trip
 	finishing       *trip
+	parking         parkingWatch
+	charge          chargeWatch
+	tires           tireWatch
+	geofence        *string
 }
 
 type tracker struct {
-	cars       map[int]*vehicle
-	threshold  int
-	trackTrips bool
-	powerScale float64
+	cars         map[int]*vehicle
+	threshold    int
+	trackTrips   bool
+	powerScale   float64
+	trackCharges bool
+	parkingDelay time.Duration
+	geofences    map[string]bool
 }
 
 // Retained messages establish the current baseline on initial subscription and reconnect.
 func (t *tracker) apply(carID int, field, value string, retained bool, now time.Time) []event {
 	car := t.cars[carID]
 	if car == nil {
-		car = &vehicle{}
+		car = &vehicle{id: carID}
 		t.cars[carID] = car
 	}
 
-	events := car.notices(now)
+	events := car.tripNotices(now)
 	add := func(kind string) {
 		events = append(events, event{kind: kind, carID: carID, carName: car.name, battery: car.battery})
 	}
@@ -111,6 +128,9 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			return events
 		}
 		car.state = value
+		if t.parkingDelay > 0 {
+			car.parking.updateState(previous, value, retained, now, t.parkingDelay)
+		}
 		if t.trackTrips && value == "driving" && car.active == nil {
 			car.active = &trip{started: now, partial: retained || previous == ""}
 			if !car.active.partial && car.lastFix != nil {
@@ -122,6 +142,12 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		}
 		if retained && value != "driving" {
 			car.active = nil
+		}
+		if t.trackCharges && !retained && value == "charging" && previous != value {
+			if pending := car.charge.endedEvent(car); pending != nil {
+				events = append(events, *pending)
+			}
+			car.charge.start(now, car.battery)
 		}
 		if retained || previous == "" || previous == value {
 			return events
@@ -138,7 +164,11 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 				car.finishing, car.active = car.active, nil
 			}
 		case "charging":
-			add(chargeEnd)
+			if t.trackCharges {
+				car.charge.finish(now)
+			} else {
+				add(chargeEnd)
+			}
 		}
 		switch value {
 		case "driving":
@@ -170,11 +200,32 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		if !retained && previous != nil && !*previous && available {
 			add(updateAvailable)
 		}
+	case "locked", "doors_open", "windows_open", "trunk_open", "frunk_open", "is_user_present":
+		car.parking.apply(field, value, car.state, retained, now, t.parkingDelay)
+	case "charging_state", "charge_limit_soc", "charge_energy_added", "scheduled_charging_start_time", "plugged_in":
+		car.charge.apply(field, value, retained, now)
+	case "geofence":
+		previous := car.geofence
+		car.geofence = &value
+		if !retained && previous != nil && *previous != value {
+			alert := geofenceAlert{}
+			if t.geofences[*previous] {
+				alert.left = *previous
+			}
+			if t.geofences[value] {
+				alert.arrived = value
+			}
+			if alert.left != "" || alert.arrived != "" {
+				events = append(events, event{kind: geofenceChange, carID: carID, carName: car.name, battery: car.battery, fence: &alert})
+			}
+		}
+	default:
+		car.tires.apply(field, value, retained, now)
 	}
 	return events
 }
 
-func (car *vehicle) notices(now time.Time) (events []event) {
+func (car *vehicle) tripNotices(now time.Time) (events []event) {
 	if car.finishing != nil {
 		events = car.finishing.notices(now)
 		if car.finishing.endNotice == nil {
@@ -183,6 +234,20 @@ func (car *vehicle) notices(now time.Time) (events []event) {
 	}
 	if car.active != nil {
 		events = append(events, car.active.notices(now)...)
+	}
+	return events
+}
+
+func (car *vehicle) notices(now time.Time) []event {
+	events := car.tripNotices(now)
+	if !car.charge.ended.IsZero() && !now.Before(car.charge.ended.Add(vehicleAlertGrace)) {
+		events = append(events, *car.charge.endedEvent(car))
+	}
+	if issues := car.parking.notice(car.state, now); len(issues) > 0 {
+		events = append(events, event{kind: parkingSafety, carID: car.id, carName: car.name, parking: issues})
+	}
+	if alerts := car.tires.notices(now); len(alerts) > 0 {
+		events = append(events, event{kind: tirePressure, carID: car.id, carName: car.name, tires: alerts})
 	}
 	return events
 }

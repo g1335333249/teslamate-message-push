@@ -59,10 +59,13 @@ func TestFeishuWebhook(t *testing.T) {
 func TestFeishuVehicleEventCards(t *testing.T) {
 	level := 77
 	cases := []struct {
-		kind, palette string
+		kind, palette, title, detail string
 	}{
-		{driveStart, "blue"}, {driveEnd, "green"}, {chargeStart, "blue"}, {chargeEnd, "green"},
-		{lowBattery, "red"}, {updateAvailable, "purple"}, {sentryEnergy, "orange"},
+		{driveStart, "blue", "", ""}, {driveEnd, "green", "", ""}, {chargeStart, "blue", "", ""},
+		{chargeEnd, "green", "充电完成", "42% → 80%"}, {chargeInterrupted, "orange", "", "目标 80%"},
+		{lowBattery, "red", "", ""}, {updateAvailable, "purple", "", ""}, {sentryEnergy, "orange", "", ""},
+		{parkingSafety, "orange", "", "车辆未锁"}, {tirePressure, "red", "", "2.20 bar"},
+		{geofenceChange, "turquoise", "到达地点", "到达 · 家"},
 	}
 	if len(cases) != len(eventTitles) {
 		t.Fatal("add a delivery assertion for each vehicle event")
@@ -77,8 +80,18 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 					return
 				}
 				card := message.Card
-				if card.Header.Title.Content != "TeslaMate · "+eventTitles[tc.kind] || card.Header.Template != tc.palette {
+				title := tc.title
+				if title == "" {
+					title = eventTitles[tc.kind]
+				}
+				if card.Header.Title.Content != "TeslaMate · "+title || card.Header.Template != tc.palette {
 					t.Errorf("unexpected card header: %+v", card.Header)
+				}
+				if tc.detail != "" {
+					body, err := json.Marshal(card.Elements)
+					if err != nil || !strings.Contains(string(body), tc.detail) {
+						t.Errorf("expected detail %q: %s (%v)", tc.detail, body, err)
+					}
 				}
 				if tc.kind == sentryEnergy {
 					if len(card.Elements) != 4 || !strings.Contains(card.Elements[1].Content, "**下降 3 个百分点**") ||
@@ -94,11 +107,24 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 			defer server.Close()
 
 			item := event{kind: tc.kind, carID: 1, battery: &level}
-			if tc.kind == driveEnd {
+			switch tc.kind {
+			case driveEnd:
 				item.route = sampleTripEvent(time.Now(), mapStyle{lowWhKM: 150, highWhKM: 220}).route
-			}
-			if tc.kind == sentryEnergy {
+			case sentryEnergy:
 				item.sentry = &sentryAlert{from: 80, to: 77, capacity: 60}
+			case chargeEnd, chargeInterrupted:
+				from, target, added := 42, 80, 26.4
+				item.charge = &chargeSummary{from: &from, to: &target, target: &target, added: &added, duration: 3*time.Hour + 18*time.Minute, status: "Complete"}
+				if tc.kind == chargeInterrupted {
+					item.charge.status, item.charge.to = "NoPower", &level
+				}
+			case parkingSafety:
+				item.parking = []string{"车辆未锁", "前备厢未关"}
+			case tirePressure:
+				pressure := 2.2
+				item.tires = []tireAlert{{wheel: "左前轮", pressure: &pressure}}
+			case geofenceChange:
+				item.fence = &geofenceAlert{arrived: "家"}
 			}
 			if err := newFeishu(server.URL, "").sendEvent(t.Context(), item, mapStyle{lowWhKM: 150, highWhKM: 220}); err != nil {
 				t.Fatal(err)

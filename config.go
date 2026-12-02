@@ -26,6 +26,8 @@ type config struct {
 	reportZone      *time.Location
 	sentryThreshold int
 	sentryCapacity  map[int]float64
+	parkingDelay    time.Duration
+	geofences       map[string]bool
 }
 
 func loadFeishu() (feishu, error) {
@@ -62,6 +64,7 @@ func loadConfig() (config, error) {
 		postgres:        strings.TrimSpace(os.Getenv("TESLAMATE_DATABASE_URL")),
 		dataDir:         strings.TrimSpace(os.Getenv("DATA_DIR")),
 		sentryThreshold: 2,
+		parkingDelay:    5 * time.Minute,
 	}
 	if cfg.dataDir == "" {
 		cfg.dataDir = "data"
@@ -151,7 +154,28 @@ func loadConfig() (config, error) {
 			cfg.events[kind] = true
 		}
 	}
+	if raw := strings.TrimSpace(os.Getenv("PARKING_ALERT_DELAY_MINUTES")); raw != "" {
+		minutes, err := strconv.Atoi(raw)
+		if err != nil || minutes < 1 || minutes > 120 {
+			return config{}, fmt.Errorf("PARKING_ALERT_DELAY_MINUTES must be an integer from 1 to 120")
+		}
+		cfg.parkingDelay = time.Duration(minutes) * time.Minute
+	}
+	if raw := strings.TrimSpace(os.Getenv("GEOFENCE_NAMES")); raw != "" {
+		cfg.geofences = make(map[string]bool)
+		for name := range strings.SplitSeq(raw, ",") {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				return config{}, fmt.Errorf("GEOFENCE_NAMES must contain comma-separated, nonempty TeslaMate geofence names")
+			}
+			cfg.geofences[name] = true
+		}
+	}
 	return cfg, nil
+}
+
+func (cfg config) eventEnabled(kind string) bool {
+	return len(cfg.events) == 0 || cfg.events[kind]
 }
 
 func loadMapStyle() (mapStyle, error) {

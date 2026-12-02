@@ -17,6 +17,8 @@ type vehicleUsage struct {
 	drivingKWh, energyDistanceKM, energyWithDistanceKWh float64
 	charges, energyCharges                              int
 	chargedKWh                                          float64
+	costCharges                                         int
+	chargeCost                                          float64
 }
 
 func openTeslaMateDB(dsn string) (*sql.DB, error) {
@@ -54,7 +56,7 @@ func readVehicleUsage(ctx context.Context, db *sql.DB, window reportWindow, sele
 		var row vehicleUsage
 		if err := rows.Scan(&row.id, &row.name, &row.drives, &row.distanceDrives, &row.distanceKM, &row.drivingSeconds,
 			&row.energyDrives, &row.drivingKWh, &row.energyDistanceKM, &row.energyWithDistanceKWh,
-			&row.charges, &row.energyCharges, &row.chargedKWh); err != nil {
+			&row.charges, &row.energyCharges, &row.chargedKWh, &row.costCharges, &row.chargeCost); err != nil {
 			return nil, err
 		}
 		results = append(results, row)
@@ -63,6 +65,47 @@ func readVehicleUsage(ctx context.Context, db *sql.DB, window reportWindow, sele
 		return nil, err
 	}
 	return results, tx.Commit()
+}
+
+func addChargeDetails(ctx context.Context, db *sql.DB, carID int, summary *chargeSummary) error {
+	var started any
+	if !summary.start.IsZero() {
+		started = summary.start.UTC()
+	}
+	var from, to sql.Null[int]
+	var added, cost sql.Null[float64]
+	var seconds float64
+	err := db.QueryRowContext(ctx, `
+SELECT start_battery_level, end_battery_level, charge_energy_added, cost,
+       extract(epoch FROM end_date - start_date)::double precision
+FROM charging_processes
+WHERE car_id = $1
+  AND end_date BETWEEN $2::timestamp - interval '45 seconds' AND $2::timestamp + interval '5 seconds'
+  AND ($3::timestamp IS NULL OR start_date BETWEEN $3::timestamp - interval '45 seconds' AND $3::timestamp + interval '5 seconds')
+ORDER BY abs(extract(epoch FROM end_date - $2::timestamp)), id DESC
+LIMIT 1`, carID, summary.end.UTC(), started).Scan(&from, &to, &added, &cost, &seconds)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if from.Valid {
+		summary.from = &from.V
+	}
+	if to.Valid {
+		summary.to = &to.V
+	}
+	if added.Valid && added.V >= 0 {
+		summary.added = &added.V
+	}
+	if cost.Valid {
+		summary.cost = &cost.V
+	}
+	if seconds > 0 {
+		summary.duration = time.Duration(seconds * float64(time.Second))
+	}
+	return nil
 }
 
 // TeslaMate stores its timestamps in UTC. Completed sessions use stored totals;
@@ -110,7 +153,8 @@ WITH bounds AS (
   SELECT cp.car_id, cp.start_date AS starts, coalesce(cp.end_date, last_charge.date) AS ends,
          CASE WHEN cp.end_date IS NULL
               THEN last_charge.charge_energy_added - first_charge.charge_energy_added
-              ELSE cp.charge_energy_added END AS kwh
+              ELSE cp.charge_energy_added END AS kwh,
+         CASE WHEN cp.end_date IS NOT NULL THEN cp.cost END AS cost
   FROM charging_processes cp
   JOIN selected_cars c ON c.id = cp.car_id
   CROSS JOIN bounds b
@@ -134,7 +178,7 @@ WITH bounds AS (
   FROM drive_samples CROSS JOIN bounds
   WHERE ends > starts AND ends > lo
 ), charge_parts AS (
-  SELECT car_id, CASE WHEN kwh >= 0 THEN kwh END AS kwh,
+  SELECT car_id, CASE WHEN kwh >= 0 THEN kwh END AS kwh, cost,
          extract(epoch FROM least(ends, hi) - greatest(starts, lo)) / extract(epoch FROM ends - starts) AS portion
   FROM charge_samples CROSS JOIN bounds
   WHERE ends > starts AND ends > lo
@@ -145,14 +189,16 @@ WITH bounds AS (
          sum(kwh * seconds / session_seconds) FILTER (WHERE km > 0) AS energy_with_km
   FROM drive_parts GROUP BY car_id
 ), charging AS (
-  SELECT car_id, count(*) AS count, count(kwh) AS energy_count, sum(kwh * portion) AS kwh
+  SELECT car_id, count(*) AS count, count(kwh) AS energy_count, sum(kwh * portion) AS kwh,
+         count(cost) AS cost_count, sum(cost * portion) AS cost
   FROM charge_parts GROUP BY car_id
 )
 SELECT c.id, coalesce(c.name, ''),
        coalesce(d.count, 0), coalesce(d.distance_count, 0), coalesce(d.km, 0)::double precision, coalesce(d.seconds, 0)::double precision,
        coalesce(d.energy_count, 0), coalesce(d.kwh, 0)::double precision, coalesce(d.energy_km, 0)::double precision,
        coalesce(d.energy_with_km, 0)::double precision,
-       coalesce(ch.count, 0), coalesce(ch.energy_count, 0), coalesce(ch.kwh, 0)::double precision
+       coalesce(ch.count, 0), coalesce(ch.energy_count, 0), coalesce(ch.kwh, 0)::double precision,
+       coalesce(ch.cost_count, 0), coalesce(ch.cost, 0)::double precision
 FROM selected_cars c
 LEFT JOIN driving d ON c.id = d.car_id
 LEFT JOIN charging ch ON c.id = ch.car_id

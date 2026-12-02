@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 )
 
 func (f feishu) sendEvent(ctx context.Context, item event, style mapStyle) error {
@@ -16,6 +18,12 @@ func formatVehicleAlert(item event) feishuCard {
 	if item.kind == sentryEnergy && item.sentry != nil {
 		return formatSentryAlert(item.vehicleName(), *item.sentry)
 	}
+	if item.charge != nil {
+		return formatChargeCard(item.vehicleName(), item.kind, *item.charge)
+	}
+	if item.fence != nil {
+		return formatGeofenceCard(item.vehicleName(), *item.fence)
+	}
 	palette := "blue"
 	switch item.kind {
 	case chargeEnd:
@@ -24,15 +32,99 @@ func formatVehicleAlert(item event) feishuCard {
 		palette = "red"
 	case updateAvailable:
 		palette = "purple"
-	case sentryEnergy:
+	case sentryEnergy, parkingSafety:
 		palette = "orange"
+	case tirePressure:
+		palette = "red"
 	}
 	card := newTeslaMateCard(eventTitles[item.kind], palette)
 	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(item.vehicleName())})
+	if item.kind == parkingSafety {
+		card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: "**" + strings.Join(item.parking, " · ") + "**"})
+		return card
+	}
+	if item.kind == tirePressure {
+		for _, alert := range item.tires {
+			pressure := "暂无胎压读数"
+			if alert.pressure != nil {
+				pressure = fmt.Sprintf("**%.2f bar**", *alert.pressure)
+			}
+			card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: "**" + alert.wheel + "**　" + pressure})
+		}
+		return card
+	}
 	if item.battery != nil {
 		card.Elements = append(card.Elements, cardElement{
 			Tag: "markdown", Content: fmt.Sprintf("最近上报电量　**%d%%**", *item.battery),
 		})
+	}
+	return card
+}
+
+func formatChargeCard(name, kind string, summary chargeSummary) feishuCard {
+	title, palette := "充电结束", "blue"
+	if summary.reachedTarget() {
+		title, palette = "充电完成", "green"
+	} else if kind == chargeInterrupted {
+		title, palette = "充电中断", "orange"
+	}
+	card := newTeslaMateCard(title, palette)
+	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(name)})
+	var reason string
+	switch {
+	case summary.reachedTarget():
+	case summary.futureSchedule:
+		reason = "车辆已设置下次预约充电"
+	case summary.status == "Disconnected" || summary.unplugged:
+		reason = "已断开充电连接"
+	case summary.status == "NoPower":
+		reason = "车辆报告充电无供电"
+	case summary.status == "Stopped" && summary.to != nil && summary.target != nil:
+		reason = "车辆报告充电已停止，尚未达到目标电量"
+	case summary.status == "Stopped":
+		reason = "车辆报告充电已停止"
+	}
+	if reason != "" {
+		card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: "**" + reason + "**"})
+	}
+	battery, target := "暂无读数", ""
+	if summary.to != nil {
+		battery = fmt.Sprintf("%d%%", *summary.to)
+	}
+	if summary.from != nil {
+		battery = fmt.Sprintf("%d%% → %s", *summary.from, battery)
+	}
+	if summary.target != nil {
+		target = fmt.Sprintf("目标 %d%%", *summary.target)
+	}
+	added, duration := "暂无记录", ""
+	if summary.added != nil {
+		added = fmt.Sprintf("%.2f kWh", *summary.added)
+	}
+	if summary.duration > 0 {
+		duration = "用时 " + formatDurationMinutes(int(summary.duration.Round(time.Minute)/time.Minute))
+	}
+	card.Elements = append(card.Elements, metricRow(metricColumn("电量变化", battery, target), metricColumn("充入电量", added, duration)))
+	if summary.cost != nil {
+		card.Elements = append(card.Elements, cardNote(fmt.Sprintf("TeslaMate 记录充电费用 %.2f", *summary.cost)))
+	}
+	return card
+}
+
+func formatGeofenceCard(name string, alert geofenceAlert) feishuCard {
+	title := "到达地点"
+	if alert.arrived == "" {
+		title = "离开地点"
+	} else if alert.left != "" {
+		title = eventTitles[geofenceChange]
+	}
+	card := newTeslaMateCard(title, "turquoise")
+	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(name)})
+	if alert.left != "" {
+		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("离开 · " + alert.left)})
+	}
+	if alert.arrived != "" {
+		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("到达 · " + alert.arrived)})
 	}
 	return card
 }

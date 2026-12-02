@@ -68,6 +68,10 @@ func (w reportWindow) title() string {
 	}
 }
 
+func (w reportWindow) previous() reportWindow {
+	return latestReport(w.kind, w.sendAt.Add(-time.Nanosecond))
+}
+
 // Wait a few seconds for MQTT events observed just before the window closed.
 const reportGrace = 3 * time.Second
 
@@ -109,7 +113,20 @@ func sendUsageReport(ctx context.Context, cfg config, store *usageStore, db *sql
 	if err != nil {
 		return err
 	}
-	card := formatUsageReport(w, rows, points, cfg.sentryCapacity)
+	var comparison *usageComparison
+	if w.kind != daily {
+		previous := w.previous()
+		previousRows, err := readVehicleUsage(queryCtx, db, previous, cfg.carIDs)
+		if err != nil {
+			return err
+		}
+		previousPoints, err := store.sentryTotals(previous.start, previous.end, cfg.carIDs)
+		if err != nil {
+			return err
+		}
+		comparison = newUsageComparison(previousRows, previousPoints)
+	}
+	card := formatUsageReport(w, rows, points, cfg.sentryCapacity, comparison)
 	if err := destination.sendCard(ctx, card); err != nil {
 		return err
 	}
