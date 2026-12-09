@@ -35,7 +35,7 @@ func TestTripMetricsUsesLateEndpointAndLiveSpeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"本次耗电", "82% → 77%", "5 个百分点", "421.2 → 399.0 km", "减少 22.2 km", "平均时速", "57.0 km/h", "最高时速", "91 km/h"} {
+	for _, want := range []string{"本次耗电", "82% → 77%", "下降5%", "421.2 → 399.0 km", "减少 22.2 km", "平均时速", "57.0 km/h", "最高时速", "91 km/h"} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("card missing %q: %s", want, body)
 		}

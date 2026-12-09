@@ -67,7 +67,7 @@ docker compose logs -f teslamate-message-push
 
 开始卡片显示起点 A，结束卡片显示实际收到的 GPS 轨迹及终点 B。服务在状态转换后等待两秒接收可能晚到的定位。图片权限未配置或上传失败时，行程卡片仍可查看已知的起终点链接。
 
-行程结束卡片按起终点电量计算耗电百分点，并展示 TeslaMate 的额定续航读数及变化量。已连接 PostgreSQL 时优先采用匹配的已完成行程。实时数据来自 MQTT，平均时速用里程表增量除以行程时长，最高时速显示本次观测峰值。里程表数据缺失时，可用完整 GPS 轨迹估算平均时速。缺失指标会标注「暂无数据」。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
+行程结束卡片按起终点电量差显示耗电，例如电量从 82% 到 77% 时显示「下降5%」，并展示 TeslaMate 的额定续航读数及变化量。已连接 PostgreSQL 时优先采用匹配的已完成行程。实时数据来自 MQTT，平均时速用里程表增量除以行程时长，最高时速显示本次观测峰值。里程表数据缺失时，可用完整 GPS 轨迹估算平均时速。缺失指标会标注「暂无数据」。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
 路线按行程经过时间等分为十段。服务对 MQTT 电池功率积分，计入回收电量，再按观测到的 GPS 距离估算净能耗。绿色低于 150 Wh/km，橙色为 150 Wh/km 起且低于 220 Wh/km，红色为 220 Wh/km 或以上，灰色表示功率或里程数据不足。断线、定位间隔超过 90 秒或明显的定位跳点会在路线中留下断点。MQTT 行程数据保存在内存中，服务重启后只能记录重启以后收到的轨迹，颜色和里程均为估算值。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 

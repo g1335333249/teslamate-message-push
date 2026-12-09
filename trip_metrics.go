@@ -79,10 +79,13 @@ func tripMetricRows(m tripMetrics, r *tripMap, gpsDistance float64) []cardElemen
 	if from, to := m.start.battery, m.end.battery; from != nil && to != nil {
 		batteryDetail = fmt.Sprintf("%d%% → %d%%", *from, *to)
 		points := *from - *to
-		if points < 0 {
-			battery = fmt.Sprintf("回升 %d 个百分点", -points)
-		} else {
-			battery = fmt.Sprintf("%d 个百分点", points)
+		switch {
+		case points > 0:
+			battery = fmt.Sprintf("下降%d%%", points)
+		case points < 0:
+			battery = fmt.Sprintf("回升%d%%", -points)
+		default:
+			battery = "0%"
 		}
 	}
 
