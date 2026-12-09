@@ -11,7 +11,8 @@ import (
 func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requireImage bool) error {
 	card := newTeslaMateCard(eventTitles[item.kind], "blue")
 	details := "车辆：" + item.vehicleName()
-	if item.battery != nil {
+	m := item.tripMetrics
+	if item.battery != nil && (m == nil || m.start.battery == nil || m.end.battery == nil) {
 		details += fmt.Sprintf("\n最近一次上报电量：%d%%", *item.battery)
 	}
 	route := item.route
@@ -35,6 +36,13 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 		}
 	}
 	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(details)})
+	if item.kind == driveEnd {
+		var metrics tripMetrics
+		if m != nil {
+			metrics = *m
+		}
+		card.Elements = append(card.Elements, tripMetricRows(metrics, route, distance)...)
+	}
 	var placeNames <-chan [2]string
 	if style.amap != nil && route.first != nil && !requireImage {
 		last := route.last
@@ -167,5 +175,12 @@ func sampleTripEvent(now time.Time, style mapStyle) event {
 	}
 	route.first = &route.legs[0].from
 	route.last = &route.legs[len(route.legs)-1].to
-	return event{kind: driveEnd, carName: "演示车辆 · 模拟路线", route: route}
+	from, to := 80, 77
+	startRange, endRange, average, peak := 420.0, 404.5, 42.8, 63.0
+	metrics := &tripMetrics{
+		start:        tripReadings{battery: &from, ratedRangeKM: &startRange},
+		end:          tripReadings{battery: &to, ratedRangeKM: &endRange},
+		averageSpeed: &average, maxSpeed: &peak,
+	}
+	return event{kind: driveEnd, carName: "演示车辆 · 模拟路线", route: route, tripMetrics: metrics}
 }

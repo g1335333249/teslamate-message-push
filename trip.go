@@ -53,6 +53,7 @@ type trip struct {
 	legs                   []tripLeg
 	gaps                   int
 	startNotice, endNotice *event
+	metrics                tripMetrics
 
 	lastPowerAt            time.Time
 	kw                     float64
@@ -131,6 +132,12 @@ func (t *trip) notices(now time.Time) (out []event) {
 	}
 	if t.endNotice != nil && !now.Before(t.ended.Add(driveGrace)) {
 		notice := *t.endNotice
+		metrics := t.metrics
+		metrics.averageSpeed = t.metrics.odometerAverage(t.ended.Sub(t.started))
+		notice.tripMetrics = &metrics
+		if metrics.end.battery != nil {
+			notice.battery = metrics.end.battery
+		}
 		notice.route = &tripMap{
 			started: t.started, ended: t.ended, first: t.first, last: t.last,
 			legs: t.legs, partial: t.partial, gaps: t.gaps,

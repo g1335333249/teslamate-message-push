@@ -33,19 +33,21 @@ var eventTitles = map[string]string{
 
 var vehicleTopics = []string{"display_name", "state", "battery_level", "update_available"}
 var tripTopics = []string{"location", "power"}
+var tripMetricsTopics = []string{"rated_battery_range_km", "odometer", "speed"}
 
 type event struct {
-	kind       string
-	carID      int
-	carName    string
-	battery    *int
-	route      *tripMap
-	sentry     *sentryAlert
-	charge     *chargeSummary
-	parking    []string
-	tires      []tireAlert
-	fence      *geofenceAlert
-	observedAt time.Time
+	kind        string
+	carID       int
+	carName     string
+	battery     *int
+	route       *tripMap
+	tripMetrics *tripMetrics
+	sentry      *sentryAlert
+	charge      *chargeSummary
+	parking     []string
+	tires       []tireAlert
+	fence       *geofenceAlert
+	observedAt  time.Time
 }
 
 func (e event) vehicleName() string {
@@ -65,6 +67,10 @@ type vehicle struct {
 	lastFix         *coordinate
 	lastPower       string
 	lastPowerAt     time.Time
+	lastSpeed       *float64
+	lastSpeedAt     time.Time
+	ratedRangeKM    *float64
+	odometerKM      *float64
 	active          *trip
 	finishing       *trip
 	parking         parkingWatch
@@ -137,6 +143,13 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		}
 		if t.trackTrips && value == "driving" && car.active == nil {
 			car.active = &trip{started: now, partial: retained || previous == ""}
+			if !car.active.partial {
+				car.active.metrics.start = tripReadings{car.battery, car.ratedRangeKM, car.odometerKM}
+				if now.Sub(car.lastSpeedAt) <= driveGrace {
+					car.active.metrics.maxSpeed = car.lastSpeed
+				}
+			}
+			car.lastSpeed, car.lastSpeedAt = nil, time.Time{}
 			if !car.active.partial && car.lastFix != nil {
 				car.active.location(*car.lastFix, now)
 			}
@@ -164,6 +177,7 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 				if car.finishing != nil {
 					events = append(events, car.finishing.notices(now.Add(driveGrace))...)
 				}
+				car.active.metrics.end = tripReadings{car.battery, car.ratedRangeKM, car.odometerKM}
 				car.active.finish(event{kind: driveEnd, carID: carID, carName: car.name, battery: car.battery}, now)
 				car.finishing, car.active = car.active, nil
 			}
@@ -193,11 +207,35 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		car.battery = &level
 		if !retained {
 			car.batteryAt = now
+			if ending := car.endingTripMetrics(); ending != nil {
+				ending.battery = &level
+			}
 		} else {
 			car.batteryAt = time.Time{}
 		}
 		if !retained && previous != nil && *previous > t.threshold && level <= t.threshold {
 			add(lowBattery)
+		}
+	case "rated_battery_range_km":
+		car.ratedRangeKM = nonnegativeReading(value)
+		if ending := car.endingTripMetrics(); !retained && ending != nil && car.ratedRangeKM != nil {
+			ending.ratedRangeKM = car.ratedRangeKM
+		}
+	case "odometer":
+		car.odometerKM = nonnegativeReading(value)
+		if ending := car.endingTripMetrics(); !retained && ending != nil && car.odometerKM != nil {
+			ending.odometerKM = car.odometerKM
+		}
+	case "speed":
+		if retained {
+			break
+		}
+		speed := nonnegativeReading(value)
+		if car.active == nil && car.finishing == nil {
+			car.lastSpeed, car.lastSpeedAt = speed, now
+		} else if car.active != nil && speed != nil &&
+			(car.active.metrics.maxSpeed == nil || *speed > *car.active.metrics.maxSpeed) {
+			car.active.metrics.maxSpeed = speed
 		}
 	case "update_available":
 		if value != "true" && value != "false" {
@@ -232,6 +270,13 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		car.tires.apply(field, value, retained, now)
 	}
 	return events
+}
+
+func (car *vehicle) endingTripMetrics() *tripReadings {
+	if car.finishing == nil || car.active != nil || car.state == "charging" {
+		return nil
+	}
+	return &car.finishing.metrics.end
 }
 
 func (car *vehicle) tripNotices(now time.Time) (events []event) {

@@ -205,6 +205,14 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 				case "mute":
 					continue
 				}
+				if db != nil && item.tripMetrics != nil && item.route != nil {
+					queryCtx, cancelQuery := context.WithTimeout(ctx, 2*time.Second)
+					err := addDriveMetrics(queryCtx, db, item.carID, item.route, item.tripMetrics)
+					cancelQuery()
+					if err != nil && ctx.Err() == nil {
+						log.Printf("read trip metrics for car %d: %v", item.carID, err)
+					}
+				}
 				if err := destination.sendEvent(ctx, item, cfg.mapStyle); err != nil && ctx.Err() == nil {
 					log.Printf("delivery failed for car %d (%s): %v", item.carID, item.kind, err)
 				}
@@ -247,12 +255,17 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			log.Print("trip-map uploads require FEISHU_APP_ID and FEISHU_APP_SECRET")
 		}
 	}
+	if cfg.eventEnabled(driveEnd) {
+		fields = append(fields, tripMetricsTopics...)
+	}
 	if len(cfg.commandChats) > 0 {
 		snapshots := func() ([]vehicleSnapshot, bool) {
 			trackerMu.Lock()
 			defer trackerMu.Unlock()
 			vehicles := make([]vehicleSnapshot, 0, len(tracker.cars))
 			for _, car := range tracker.cars {
+				car.ratedRangeKM, car.odometerKM = nil, nil
+				car.lastSpeed, car.lastSpeedAt = nil, time.Time{}
 				vehicles = append(vehicles, vehicleSnapshot{car.id, car.name, car.state, car.battery, car.batteryAt})
 			}
 			return vehicles, health.healthy(healthMQTT)
