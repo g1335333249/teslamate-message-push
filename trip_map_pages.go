@@ -231,7 +231,9 @@ func (p *tripMapPages) servePage(w http.ResponseWriter, r *http.Request) {
 	if p.amap == nil {
 		policy += " script-src 'self'; img-src 'self' https://tile.openstreetmap.org data:; connect-src 'self'"
 	} else {
-		policy += " script-src 'self' https://webapi.amap.com 'unsafe-eval'; worker-src blob:; connect-src 'self' https://*.amap.com https://*.autonavi.com; img-src 'self' https://tile.openstreetmap.org https://*.amap.com https://*.autonavi.com data: blob:"
+		// AMap's script redirects to jsapi-service.amap.com, which also
+		// serves the SDK modules loaded after initialization.
+		policy += " script-src 'self' https://webapi.amap.com https://jsapi-service.amap.com 'unsafe-eval'; worker-src blob:; connect-src 'self' https://*.amap.com https://*.autonavi.com; img-src 'self' https://tile.openstreetmap.org https://*.amap.com https://*.autonavi.com data: blob:"
 	}
 	w.Header().Set("Content-Security-Policy", policy)
 	w.Write(bytes.ReplaceAll(body, []byte("__TRIP_ASSET_VERSION__"), []byte(tripMapAssetVersion)))

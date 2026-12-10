@@ -152,18 +152,8 @@ async function createAMap(view) {
   const AMap = await loadAMap(view.amapScript);
   const point = ([lat, lon]) => [lon, lat];
   const map = new AMap.Map(container, { viewMode: '2D', center: point(view.route.from.point), zoom: 16 });
-  try {
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('高德底图加载超时')), 6000);
-      map.on('complete', () => { clearTimeout(timer); resolve(); });
-    });
-  } catch (error) {
-    map.destroy();
-    throw error;
-  }
-
   let overlays = [];
-  return {
+  const renderer = {
     draw(route) {
       map.remove(overlays);
       const { paths, markers } = routeLayers(route, point);
@@ -183,6 +173,24 @@ async function createAMap(view) {
     },
     fit() { map.setFitView(overlays, true, [36, 36, 36, 36], 19); }
   };
+  let tileTimeout;
+  try {
+    const ready = new Promise((resolve, reject) => {
+      tileTimeout = setTimeout(() => reject(new Error('高德底图加载超时')), 15000);
+      map.on('complete', resolve);
+    });
+    setStatus('正在加载高德道路图层…');
+    // The GPS overlays can be displayed while the road tiles are loading.
+    renderer.draw(view.route);
+    if (follow) renderer.fit();
+    await ready;
+    return renderer;
+  } catch (error) {
+    map.destroy();
+    throw error;
+  } finally {
+    clearTimeout(tileTimeout);
+  }
 }
 
 async function readView(provider) {

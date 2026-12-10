@@ -132,6 +132,14 @@ func TestSavedTripUsesBasemapFromCurrentConfiguration(t *testing.T) {
 		publicURL: pages.publicURL, zone: pages.zone, store: store,
 		amap: &browserAMap{key: "browser-key", securityCode: "private-security-code"},
 	}
+	mux := http.NewServeMux()
+	configured.register(mux)
+	page := httptest.NewRecorder()
+	mux.ServeHTTP(page, httptest.NewRequest(http.MethodGet, link.URL, nil))
+	policy := page.Header().Get("Content-Security-Policy")
+	if page.Code != http.StatusOK || !strings.Contains(policy, "script-src 'self' https://webapi.amap.com https://jsapi-service.amap.com ") {
+		t.Fatalf("map page must allow the AMap SDK redirect and module host: %d %s", page.Code, policy)
+	}
 	body := read(configured, "?map=amap")
 	var view struct {
 		Route      browserTrip
