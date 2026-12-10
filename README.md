@@ -101,6 +101,8 @@ AMAP_JS_SECURITY_CODE=你的JSAPI安全密钥
 
 未启用高德交互底图或高德加载失败时，网页使用配置的 XYZ 底图，默认使用 OpenStreetMap。每条行程通过有效期 7 天的独立链接访问，持有链接的访客可查看行驶位置与轨迹。已保存的路线在容器重启后仍可访问，重启会中断当时进行中的实时追踪。[OpenStreetMap 瓦片服务](https://operations.osmfoundation.org/policies/tiles/)
 
+历史行程的交互地图每次打开时使用服务当前的底图配置。链接仍在有效期内即可直接重开。中国大陆行程如果回退到备用底图，地图标题下方会显示高德配置或加载状态。
+
 ## 用车总结与哨兵耗电
 
 用车总结使用现有群 Webhook 发送卡片。给服务一个可访问 TeslaMate PostgreSQL 的只读角色，在 `.env` 设置 `TESLAMATE_DATABASE_URL`，再运行 `docker compose up -d --build`。同一 Docker 网络里的示例连接串为 `postgres://teslamate_report:密码@database:5432/teslamate?sslmode=disable`。将主机名和数据库名替换为现有部署的值，连接串中的密码需要做 URL 编码。通过远程网络连接时，使用适用于数据库的 TLS 配置。

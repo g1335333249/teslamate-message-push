@@ -84,6 +84,11 @@ func TestInteractiveTripCardAndPersistentMap(t *testing.T) {
 	if !strings.Contains(html, "行程地图") || page.Header.Get("Cache-Control") != "private, no-store" || page.Header.Get("Referrer-Policy") != "origin" {
 		t.Fatalf("map page lacks privacy headers or content: %+v %q", page.Header, html)
 	}
+	for _, asset := range []string{"trip.css", "trip.js"} {
+		if !strings.Contains(html, asset+"?v="+tripMapAssetVersion) {
+			t.Fatalf("map page did not version %s", asset)
+		}
+	}
 	_, raw := read(button.URL+"data.json", http.StatusOK)
 	for _, want := range []string{`"name":"家"`, `"name":"公司"`, `"band":3`, `"band":1`, osmTiles} {
 		if !strings.Contains(raw, want) {
@@ -92,6 +97,50 @@ func TestInteractiveTripCardAndPersistentMap(t *testing.T) {
 	}
 	read(server.URL+"/trip-maps/invalid/data.json", http.StatusNotFound)
 	read(server.URL+"/trip-maps/assets/leaflet.js", http.StatusOK)
+}
+
+func TestSavedTripUsesBasemapFromCurrentConfiguration(t *testing.T) {
+	store, err := openUsageStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	pages := &tripMapPages{publicURL: "https://maps.example.test", zone: time.UTC, store: store}
+	now := time.Now()
+	origin := gpsFix{coordinate{31.22, 121.47}, now.Add(-time.Minute)}
+	end := gpsFix{coordinate{31.221, 121.472}, now}
+	route := &tripMap{started: origin.at, ended: end.at, first: &origin, last: &end}
+	link, ok := pages.button(route, nil, [2]string{"起点地址", "终点地址"}, mapStyle{})
+	if !ok {
+		t.Fatal("failed to save a route before enabling AMap")
+	}
+	read := func(pages *tripMapPages, query string) string {
+		t.Helper()
+		mux := http.NewServeMux()
+		pages.register(mux)
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, link.URL+"data.json"+query, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("old link did not work: %d %s", response.Code, response.Body)
+		}
+		return response.Body.String()
+	}
+	if body := read(pages, ""); !strings.Contains(body, `"amapStatus":"not_configured"`) || strings.Contains(body, "amapScript") {
+		t.Fatalf("missing AMap configuration state: %s", body)
+	}
+	configured := &tripMapPages{
+		publicURL: pages.publicURL, zone: pages.zone, store: store,
+		amap: &browserAMap{key: "browser-key", securityCode: "private-security-code"},
+	}
+	body := read(configured, "?map=amap")
+	var view struct {
+		Route      browserTrip
+		AMapScript string
+	}
+	if err := json.Unmarshal([]byte(body), &view); err != nil || view.AMapScript == "" || view.Route.From == nil ||
+		view.Route.From.Point != browserPoint(gcj02(origin.point)) || view.Route.From.Name != "起点地址" {
+		t.Fatalf("old route did not load the newly configured AMap basemap: %s (%v)", body, err)
+	}
 }
 
 func TestInteractiveMapLinkExpiryAndTileValidation(t *testing.T) {

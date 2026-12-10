@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -30,6 +31,15 @@ var tripMapsBucket = []byte("trip_map_links")
 
 //go:embed webmap/*
 var tripMapAssets embed.FS
+
+var tripMapAssetVersion = func() string {
+	script, _ := tripMapAssets.ReadFile("webmap/trip.js")
+	styles, _ := tripMapAssets.ReadFile("webmap/trip.css")
+	hash := sha256.New()
+	hash.Write(script)
+	hash.Write(styles)
+	return fmt.Sprintf("%x", hash.Sum(nil)[:8])
+}()
 
 type tripMapPages struct {
 	publicURL                string
@@ -224,7 +234,7 @@ func (p *tripMapPages) servePage(w http.ResponseWriter, r *http.Request) {
 		policy += " script-src 'self' https://webapi.amap.com 'unsafe-eval'; worker-src blob:; connect-src 'self' https://*.amap.com https://*.autonavi.com; img-src 'self' https://tile.openstreetmap.org https://*.amap.com https://*.autonavi.com data: blob:"
 	}
 	w.Header().Set("Content-Security-Policy", policy)
-	w.Write(body)
+	w.Write(bytes.ReplaceAll(body, []byte("__TRIP_ASSET_VERSION__"), []byte(tripMapAssetVersion)))
 }
 
 func (p *tripMapPages) serveData(w http.ResponseWriter, r *http.Request) {
@@ -240,13 +250,17 @@ func (p *tripMapPages) serveData(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "路线暂时无法读取", http.StatusServiceUnavailable)
 		return
 	}
-	var amapScript string
-	if p.amap != nil && route.From != nil {
+	var amapScript, amapStatus string
+	if route.From != nil {
 		point := coordinate{lat: route.From.Point[0], lon: route.From.Point[1]}
 		if gcj02(point) != point {
-			amapScript = p.amap.scriptURL()
-			if r.URL.Query().Get("map") == "amap" {
-				route.toGCJ02()
+			if p.amap == nil {
+				amapStatus = "not_configured"
+			} else {
+				amapScript = p.amap.scriptURL()
+				if r.URL.Query().Get("map") == "amap" {
+					route.toGCJ02()
+				}
 			}
 		}
 	}
@@ -256,7 +270,8 @@ func (p *tripMapPages) serveData(w http.ResponseWriter, r *http.Request) {
 		Attribution string      `json:"attribution"`
 		NativeZoom  int         `json:"nativeZoom"`
 		AMapScript  string      `json:"amapScript,omitempty"`
-	}{Route: route, Tiles: osmTiles, Attribution: "© OpenStreetMap contributors", NativeZoom: 19, AMapScript: amapScript}
+		AMapStatus  string      `json:"amapStatus,omitempty"`
+	}{Route: route, Tiles: osmTiles, Attribution: "© OpenStreetMap contributors", NativeZoom: 19, AMapScript: amapScript, AMapStatus: amapStatus}
 	if p.tileURL != "" && p.tileURL != osmTiles {
 		view.Tiles = "./tiles/{z}/{x}/{y}"
 		view.Attribution = p.tileAttribution

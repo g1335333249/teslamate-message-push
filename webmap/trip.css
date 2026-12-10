@@ -29,8 +29,8 @@ body {
 }
 
 h1 { margin: 0; font-size: 1.25rem; font-weight: 750; }
-#trip-time, #tracking-status { margin: 5px 0 0; color: #536575; font-size: .82rem; font-variant-numeric: tabular-nums; }
-#trip-time:empty, #tracking-status:empty { display: none; }
+#trip-time, #tracking-status, #basemap-status { margin: 5px 0 0; color: #536575; font-size: .82rem; font-variant-numeric: tabular-nums; }
+#trip-time:empty, #tracking-status:empty, #basemap-status:empty { display: none; }
 
 .stops { display: flex; flex-wrap: wrap; gap: 8px 20px; }
 .stop { display: flex; align-items: center; gap: 8px; font-size: .85rem; }

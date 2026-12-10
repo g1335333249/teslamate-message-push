@@ -124,20 +124,26 @@ function loadAMap(scriptURL) {
   window._AMapSecurityConfig = { serviceHost: new URL('./_AMapService', location.href).href };
   return new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    const timer = setTimeout(() => {
-      script.remove();
-      reject(new Error('AMap SDK timed out'));
-    }, 4500);
-    script.src = scriptURL;
-    script.onload = () => {
+    const callback = 'teslaMateAMapReady';
+    const finish = (error) => {
       clearTimeout(timer);
-      if (window.AMap?.Map) resolve(window.AMap);
-      else reject(new Error('AMap SDK unavailable'));
+      delete window[callback];
+      script.onerror = null;
+      if (error) {
+        script.remove();
+        reject(error);
+      } else {
+        resolve(window.AMap);
+      }
     };
-    script.onerror = () => {
-      clearTimeout(timer);
-      reject(new Error('AMap SDK unavailable'));
+    window[callback] = () => {
+      finish(window.AMap?.Map ? null : new Error('高德 JS API 初始化失败'));
     };
+    const timer = setTimeout(() => finish(new Error('高德 JS API 初始化超时')), 8000);
+    const url = new URL(scriptURL);
+    url.searchParams.set('callback', callback);
+    script.src = url.href;
+    script.onerror = () => finish(new Error('高德 JS API 脚本无法加载'));
     document.head.append(script);
   });
 }
@@ -148,7 +154,7 @@ async function createAMap(view) {
   const map = new AMap.Map(container, { viewMode: '2D', center: point(view.route.from.point), zoom: 16 });
   try {
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('AMap base map timed out')), 4000);
+      const timer = setTimeout(() => reject(new Error('高德底图加载超时')), 6000);
       map.on('complete', () => { clearTimeout(timer); resolve(); });
     });
   } catch (error) {
@@ -218,20 +224,25 @@ async function refresh() {
     }
 
     if (!renderer) {
+      let basemapNotice = '';
       if (view.amapScript) {
+        setStatus('正在加载高德底图…');
         try {
           const amapView = await readView('amap');
-          if (amapView?.amapScript) {
-            renderer = await createAMap(amapView);
-            provider = 'amap';
-            view = amapView;
-          }
-        } catch {
-          // Loading the SDK is optional. The route is still available.
+          if (!amapView?.amapScript) throw new Error('高德轨迹数据暂不可用');
+          renderer = await createAMap(amapView);
+          provider = 'amap';
+          view = amapView;
+        } catch (error) {
+          const reason = error instanceof Error && error.message.startsWith('高德') ? error.message : '高德底图加载失败';
+          basemapNotice = reason + '，已切换底图。';
         }
+      } else if (view.amapStatus === 'not_configured') {
+        basemapNotice = '服务未启用高德 JS API，正在使用备用底图。';
       }
       if (!renderer) renderer = createLeafletMap(view);
       reset.hidden = false;
+      document.getElementById('basemap-status').textContent = basemapNotice;
       setStatus('');
     }
     const route = view.route;
