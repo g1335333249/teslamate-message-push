@@ -155,3 +155,174 @@ func TestInteractiveMapLinkExpiryAndTileValidation(t *testing.T) {
 		t.Fatalf("expected one upstream tile, got %d", calls.Load())
 	}
 }
+
+func TestTripStartLinkTracksOnlyItsTripAndKeepsFinalRoute(t *testing.T) {
+	dir := t.TempDir()
+	store, err := openUsageStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := &tripMapPages{publicURL: "https://maps.example.test", zone: time.UTC, store: store}
+	style := mapStyle{pages: pages, lowWhKM: 150, highWhKM: 220}
+	tracker := tracker{cars: make(map[int]*vehicle), trackTrips: true, trackLive: true}
+	at := time.Now().UTC().Truncate(time.Second)
+	tracker.apply(1, "state", "online", true, at)
+	tracker.apply(1, "state", "driving", false, at)
+	items := tracker.cars[1].notices(at.Add(driveGrace))
+	if len(items) != 1 || items[0].kind != driveStart || items[0].route == nil {
+		t.Fatalf("missing start notice: %+v", items)
+	}
+	links := make(chan string, 1)
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg feishuMessage
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil || msg.Card == nil {
+			t.Errorf("missing Feishu card: %v", err)
+		} else {
+			for _, element := range msg.Card.Elements {
+				for _, action := range element.Actions {
+					if action.Text.Content == "打开交互地图" {
+						links <- action.URL
+					}
+				}
+			}
+		}
+		fmt.Fprint(w, `{"code":0}`)
+	}))
+	defer hook.Close()
+	if err := newFeishu(hook.URL, "").sendEvent(t.Context(), items[0], style); err != nil {
+		t.Fatal(err)
+	}
+	var link string
+	select {
+	case link = <-links:
+	default:
+		t.Fatal("missing interactive map button before the first GPS sample")
+	}
+
+	mux := http.NewServeMux()
+	pages.register(mux)
+	read := func() browserTrip {
+		t.Helper()
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, link+"data.json", nil))
+		var view struct{ Route browserTrip }
+		if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("failed to load route: %d %s (%v)", response.Code, response.Body, err)
+		}
+		return view.Route
+	}
+	if waiting := read(); waiting.State != "driving" || waiting.From != nil || waiting.Current != nil {
+		t.Fatalf("map invented a location before the first report: %+v", waiting)
+	}
+	locate := func(id int, seconds int, longitude float64) {
+		tracker.apply(id, "location", fmt.Sprintf(`{"latitude":31.22,"longitude":%.6f}`, longitude), false, at.Add(time.Duration(seconds)*time.Second))
+	}
+	locate(1, 3, 121.470)
+	locate(1, 15, 121.471)
+	locate(2, 16, 121.600)
+	current := read()
+	if current.From == nil || current.From.Point != ([2]float64{31.22, 121.470}) ||
+		current.Current == nil || current.Current.Point != ([2]float64{31.22, 121.471}) ||
+		current.To != nil || current.FixAt == nil || !current.FixAt.Equal(at.Add(15*time.Second)) || len(current.Segments) == 0 {
+		t.Fatalf("wrong live trajectory: %+v", current)
+	}
+	locate(1, 130, 121.474) // The latest marker advances across a gap without drawing a false segment.
+	gap := read()
+	if gap.Current == nil || gap.Current.Point[1] != 121.474 || len(gap.Segments) == 0 {
+		t.Fatalf("map lost the latest position or prior route: %+v", gap)
+	}
+	points := gap.Segments[len(gap.Segments)-1].Points
+	if points[len(points)-1][1] != 121.471 {
+		t.Fatalf("map filled a gap in the GPS data: %+v", gap)
+	}
+	tracker.apply(1, "state", "online", false, at.Add(142*time.Second))
+	locate(1, 143, 121.475)
+	tracker.cars[1].notices(at.Add(142*time.Second + driveGrace))
+	tracker.apply(1, "state", "driving", false, at.Add(160*time.Second))
+	locate(1, 175, 121.476)
+	final := read()
+	if final.State != "ended" || final.Current != nil || final.To == nil || final.To.Point[1] != 121.475 || final.Ended == "" {
+		t.Fatalf("start link did not finish at the correct point: %+v", final)
+	}
+	if err := store.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = openUsageStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	pages.store = store
+	if saved := read(); saved.State != "ended" || saved.To == nil || saved.To.Point != final.To.Point {
+		t.Fatalf("final route lost after reopening store: %+v", saved)
+	}
+}
+
+func TestAMapInteractiveCoordinatesAndScopedProxy(t *testing.T) {
+	store, err := openUsageStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	pages := &tripMapPages{
+		publicURL: "https://maps.example.test", zone: time.UTC, store: store,
+		amap: &browserAMap{key: "browser-key", securityCode: "private-security-code"},
+	}
+	style := mapStyle{pages: pages, lowWhKM: 150, highWhKM: 220}
+	now := time.Now()
+	origin := gpsFix{coordinate{31.22, 121.47}, now.Add(-time.Minute)}
+	latest := gpsFix{coordinate{31.221, 121.472}, now}
+	link, ok := pages.button(&tripMap{live: &liveTripMap{
+		route: tripMap{started: origin.at, first: &origin, last: &latest, legs: []tripLeg{{from: origin, to: latest}}},
+		fix:   &latest,
+	}}, nil, [2]string{}, style)
+	if !ok {
+		t.Fatal("no live map link")
+	}
+	mux := http.NewServeMux()
+	pages.register(mux)
+	read := func(path string, status int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, link.URL+path, nil))
+		if w.Code != status || strings.Contains(w.Body.String(), pages.amap.securityCode) {
+			t.Fatalf("unexpected response for %q: %d %s", path, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	for _, provider := range []string{"", "?map=amap"} {
+		var view struct {
+			Route      browserTrip
+			AMapScript string
+		}
+		if err := json.Unmarshal([]byte(read("data.json"+provider, http.StatusOK)), &view); err != nil {
+			t.Fatal(err)
+		}
+		point := latest.point
+		if provider != "" {
+			point = gcj02(point)
+		}
+		if view.Route.Current == nil || view.Route.Current.Point != browserPoint(point) || !strings.Contains(view.AMapScript, "key=browser-key") {
+			t.Fatalf("wrong position or script for provider %q: %+v", provider, view)
+		}
+	}
+	read("_AMapService/v4/map/styles?callback=alert%281%29", http.StatusBadRequest)
+	read("_AMapService/v3/direction/driving", http.StatusNotFound)
+	client := amapHTTPClient
+	t.Cleanup(func() { amapHTTPClient = client })
+	amapHTTPClient = &http.Client{Transport: amapTestTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "webapi.amap.com" || r.URL.Path != "/v4/map/styles" ||
+			r.URL.Query().Get("key") != pages.amap.key || r.URL.Query().Get("jscode") != pages.amap.securityCode ||
+			r.Header.Get("Referer") != pages.publicURL+"/" {
+			t.Fatalf("AMap credentials or origin weren't forwarded to the expected host: %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"style":[]}`))}, nil
+	})}
+	read("_AMapService/v4/map/styles?key=another-key&jscode=another-code", http.StatusOK)
+}
+
+type amapTestTransport func(*http.Request) (*http.Response, error)
+
+func (r amapTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return r(req)
+}

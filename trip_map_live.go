@@ -1,0 +1,96 @@
+package main
+
+import (
+	"log"
+	"sync"
+	"time"
+)
+
+type liveTripMap struct {
+	mu     sync.Mutex
+	route  tripMap
+	fix    *gpsFix
+	closed bool
+	pages  *tripMapPages
+	token  string
+	names  [2]string
+	style  mapStyle
+}
+
+func (m *liveTripMap) update(route tripMap) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.route, m.fix = route, route.last
+}
+
+func (m *liveTripMap) publish(pages *tripMapPages, now time.Time, token string, names [2]string, style mapStyle) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// An active link can still be opened after a restart. The saved copy
+	// indicates that updates stopped if there is no longer an in-memory session.
+	if err := pages.saveSnapshot(now, token, liveBrowserTrip(m.route, m.fix, names, pages.zone, style, true)); err != nil {
+		return err
+	}
+	m.pages, m.token, m.names, m.style = pages, token, names, style
+	if !m.closed {
+		pages.live.Store(token, m)
+	}
+	return nil
+}
+
+func (m *liveTripMap) snapshot() browserTrip {
+	m.mu.Lock()
+	route, fix, names := m.route, m.fix, m.names
+	zone, style, closed := m.pages.zone, m.style, m.closed
+	m.mu.Unlock()
+	// The tracker only appends to the legs slice. Existing legs and GPS
+	// samples are immutable, so this snapshot can be read outside the lock.
+	return liveBrowserTrip(route, fix, names, zone, style, closed)
+}
+
+func (m *liveTripMap) close(route tripMap) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
+	if route.last != m.route.last {
+		m.fix = route.last
+	}
+	m.route, m.closed = route, true
+	if m.pages == nil {
+		return
+	}
+	if err := m.pages.saveSnapshot(time.Now(), m.token, liveBrowserTrip(route, m.fix, m.names, m.pages.zone, m.style, true)); err != nil {
+		log.Printf("save final interactive route: %v", err)
+	}
+	m.pages.live.Delete(m.token)
+}
+
+func liveBrowserTrip(route tripMap, fix *gpsFix, names [2]string, zone *time.Location, style mapStyle, closed bool) browserTrip {
+	energyRoute := route
+	if route.ended.IsZero() && route.last != nil {
+		energyRoute.ended = route.last.at
+	}
+	legs, _ := energyRoute.energyLegs(style.lowWhKM, style.highWhKM)
+	out := buildBrowserTrip(&route, legs, names, zone, style)
+	switch {
+	case !closed:
+		out.State = "driving"
+		out.To = nil
+	case !route.ended.IsZero():
+		out.State = "ended"
+	default:
+		out.State = "interrupted"
+	}
+	if fix != nil {
+		out.Updated = fix.at.In(zone).Format("15:04:05")
+		out.FixAt = &fix.at
+		if out.State == "ended" && out.To == nil {
+			out.To = &browserWaypoint{Point: browserPoint(fix.point), Name: names[1]}
+		} else if out.State != "ended" {
+			out.Current = &browserWaypoint{Point: browserPoint(fix.point)}
+		}
+	}
+	return out
+}

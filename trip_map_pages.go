@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -36,6 +37,8 @@ type tripMapPages struct {
 	tileMaxZoom              int
 	zone                     *time.Location
 	store                    *usageStore
+	live                     sync.Map
+	amap                     *browserAMap
 }
 
 type browserWaypoint struct {
@@ -49,8 +52,12 @@ type browserSegment struct {
 }
 
 type browserTrip struct {
-	From     browserWaypoint  `json:"from"`
+	From     *browserWaypoint `json:"from,omitempty"`
 	To       *browserWaypoint `json:"to,omitempty"`
+	Current  *browserWaypoint `json:"current,omitempty"`
+	State    string           `json:"state,omitempty"`
+	Updated  string           `json:"updated,omitempty"`
+	FixAt    *time.Time       `json:"fixAt,omitempty"`
 	Started  string           `json:"started,omitempty"`
 	Ended    string           `json:"ended,omitempty"`
 	Segments []browserSegment `json:"segments"`
@@ -58,18 +65,18 @@ type browserTrip struct {
 }
 
 func (p *tripMapPages) button(route *tripMap, legs []energyLeg, names [2]string, style mapStyle) (cardElement, bool) {
-	if p == nil || route == nil || route.first == nil || p.store == nil {
+	if p == nil || route == nil || p.store == nil || (route.first == nil && route.live == nil) {
 		return cardElement{}, false
 	}
 	now := time.Now()
 	token := fmt.Sprintf("%016x-%s", now.Add(routeLinkTTL).Unix(), rand.Text())
-	snapshot := buildBrowserTrip(route, legs, names, p.zone, style)
-	data, err := json.Marshal(snapshot)
-	if err != nil || len(data) > 6<<20 {
-		log.Print("interactive map route cannot be stored")
-		return cardElement{}, false
+	var err error
+	if route.live != nil {
+		err = route.live.publish(p, now, token, names, style)
+	} else {
+		err = p.saveSnapshot(now, token, buildBrowserTrip(route, legs, names, p.zone, style))
 	}
-	if err := p.store.saveTripMap(now, token, data); err != nil {
+	if err != nil {
 		log.Printf("save interactive map: %v", err)
 		return cardElement{}, false
 	}
@@ -77,13 +84,25 @@ func (p *tripMapPages) button(route *tripMap, legs []energyLeg, names [2]string,
 		URL: p.publicURL + "/trip-maps/" + token + "/"}, true
 }
 
-func buildBrowserTrip(route *tripMap, legs []energyLeg, names [2]string, zone *time.Location, style mapStyle) browserTrip {
-	point := func(p coordinate) [2]float64 {
-		return [2]float64{math.Round(p.lat*1e6) / 1e6, math.Round(p.lon*1e6) / 1e6}
+func (p *tripMapPages) saveSnapshot(now time.Time, token string, snapshot browserTrip) error {
+	data, err := json.Marshal(snapshot)
+	if err != nil || len(data) > 6<<20 {
+		return fmt.Errorf("interactive map route cannot be stored")
 	}
-	out := browserTrip{From: browserWaypoint{point(route.first.point), names[0]}, Bands: [2]float64{style.lowWhKM, style.highWhKM}}
-	if route.last != nil && route.last != route.first {
-		out.To = &browserWaypoint{point(route.last.point), names[1]}
+	return p.store.saveTripMap(now, token, data)
+}
+
+func browserPoint(p coordinate) [2]float64 {
+	return [2]float64{math.Round(p.lat*1e6) / 1e6, math.Round(p.lon*1e6) / 1e6}
+}
+
+func buildBrowserTrip(route *tripMap, legs []energyLeg, names [2]string, zone *time.Location, style mapStyle) browserTrip {
+	out := browserTrip{Bands: [2]float64{style.lowWhKM, style.highWhKM}}
+	if route.first != nil {
+		out.From = &browserWaypoint{browserPoint(route.first.point), names[0]}
+	}
+	if !route.ended.IsZero() && route.last != nil && route.last != route.first {
+		out.To = &browserWaypoint{browserPoint(route.last.point), names[1]}
 	}
 	if !route.started.IsZero() {
 		out.Started = route.started.In(zone).Format("2006-01-02 15:04")
@@ -95,10 +114,10 @@ func buildBrowserTrip(route *tripMap, legs []energyLeg, names [2]string, zone *t
 	for _, leg := range legs {
 		n := len(out.Segments)
 		if n == 0 || out.Segments[n-1].Band != leg.band || leg.from != last {
-			out.Segments = append(out.Segments, browserSegment{Band: leg.band, Points: [][2]float64{point(leg.from.point)}})
+			out.Segments = append(out.Segments, browserSegment{Band: leg.band, Points: [][2]float64{browserPoint(leg.from.point)}})
 			n++
 		}
-		out.Segments[n-1].Points = append(out.Segments[n-1].Points, point(leg.to.point))
+		out.Segments[n-1].Points = append(out.Segments[n-1].Points, browserPoint(leg.to.point))
 		last = leg.to
 	}
 	return out
@@ -154,6 +173,9 @@ func (p *tripMapPages) register(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /trip-maps/{token}/{$}", p.servePage)
 	mux.HandleFunc("GET /trip-maps/{token}/data.json", p.serveData)
+	if p.amap != nil {
+		mux.HandleFunc("GET /trip-maps/{token}/_AMapService/{api...}", p.serveAMap)
+	}
 	if p.tileURL != "" && p.tileURL != osmTiles {
 		mux.HandleFunc("GET /trip-maps/{token}/tiles/{z}/{x}/{y}", p.serveTile)
 	}
@@ -195,21 +217,46 @@ func (p *tripMapPages) servePage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Referrer-Policy", "origin")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://tile.openstreetmap.org data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+	policy := "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline';"
+	if p.amap == nil {
+		policy += " script-src 'self'; img-src 'self' https://tile.openstreetmap.org data:; connect-src 'self'"
+	} else {
+		policy += " script-src 'self' https://webapi.amap.com 'unsafe-eval'; worker-src blob:; connect-src 'self' https://*.amap.com https://*.autonavi.com; img-src 'self' https://tile.openstreetmap.org https://*.amap.com https://*.autonavi.com data: blob:"
+	}
+	w.Header().Set("Content-Security-Policy", policy)
 	w.Write(body)
 }
 
 func (p *tripMapPages) serveData(w http.ResponseWriter, r *http.Request) {
-	data, ok := p.routeData(w, r, true)
+	entry, live := p.live.Load(r.PathValue("token"))
+	data, ok := p.routeData(w, r, !live)
 	if !ok {
 		return
 	}
+	var route browserTrip
+	if live {
+		route = entry.(*liveTripMap).snapshot()
+	} else if err := json.Unmarshal(data, &route); err != nil {
+		http.Error(w, "路线暂时无法读取", http.StatusServiceUnavailable)
+		return
+	}
+	var amapScript string
+	if p.amap != nil && route.From != nil {
+		point := coordinate{lat: route.From.Point[0], lon: route.From.Point[1]}
+		if gcj02(point) != point {
+			amapScript = p.amap.scriptURL()
+			if r.URL.Query().Get("map") == "amap" {
+				route.toGCJ02()
+			}
+		}
+	}
 	view := struct {
-		Route       json.RawMessage `json:"route"`
-		Tiles       string          `json:"tiles"`
-		Attribution string          `json:"attribution"`
-		NativeZoom  int             `json:"nativeZoom"`
-	}{Route: data, Tiles: osmTiles, Attribution: "© OpenStreetMap contributors", NativeZoom: 19}
+		Route       browserTrip `json:"route"`
+		Tiles       string      `json:"tiles"`
+		Attribution string      `json:"attribution"`
+		NativeZoom  int         `json:"nativeZoom"`
+		AMapScript  string      `json:"amapScript,omitempty"`
+	}{Route: route, Tiles: osmTiles, Attribution: "© OpenStreetMap contributors", NativeZoom: 19, AMapScript: amapScript}
 	if p.tileURL != "" && p.tileURL != osmTiles {
 		view.Tiles = "./tiles/{z}/{x}/{y}"
 		view.Attribution = p.tileAttribution

@@ -210,6 +210,14 @@ func loadConfig() (config, error) {
 			return config{}, err
 		}
 		cfg.mapStyle.pages = &tripMapPages{publicURL: publicURL, tileURL: style.tileURL, tileAttribution: style.attribution, tileMaxZoom: style.tileMaxZoom}
+		jsKey := strings.TrimSpace(os.Getenv("AMAP_JS_API_KEY"))
+		jsCode := strings.TrimSpace(os.Getenv("AMAP_JS_SECURITY_CODE"))
+		if (jsKey == "") != (jsCode == "") {
+			return config{}, fmt.Errorf("AMAP_JS_API_KEY and AMAP_JS_SECURITY_CODE must be configured together")
+		}
+		if jsKey != "" {
+			cfg.mapStyle.pages.amap = &browserAMap{key: jsKey, securityCode: jsCode}
+		}
 		if cfg.healthListen == "" {
 			cfg.healthListen = "127.0.0.1:8090"
 		}

@@ -54,6 +54,7 @@ type trip struct {
 	gaps                   int
 	startNotice, endNotice *event
 	metrics                tripMetrics
+	live                   *liveTripMap
 
 	lastPowerAt            time.Time
 	kw                     float64
@@ -121,12 +122,20 @@ type tripMap struct {
 	legs           []tripLeg
 	partial        bool
 	gaps           int
+	live           *liveTripMap
+}
+
+func (t *trip) mapSnapshot() tripMap {
+	return tripMap{
+		started: t.started, ended: t.ended, first: t.first, last: t.last,
+		legs: t.legs, partial: t.partial, gaps: t.gaps,
+	}
 }
 
 func (t *trip) notices(now time.Time) (out []event) {
 	if t.startNotice != nil && !now.Before(t.started.Add(driveGrace)) {
 		notice := *t.startNotice
-		notice.route = &tripMap{started: t.started, first: t.first}
+		notice.route = &tripMap{started: t.started, first: t.first, live: t.live}
 		out = append(out, notice)
 		t.startNotice = nil
 	}
@@ -138,9 +147,10 @@ func (t *trip) notices(now time.Time) (out []event) {
 		if metrics.end.battery != nil {
 			notice.battery = metrics.end.battery
 		}
-		notice.route = &tripMap{
-			started: t.started, ended: t.ended, first: t.first, last: t.last,
-			legs: t.legs, partial: t.partial, gaps: t.gaps,
+		snapshot := t.mapSnapshot()
+		notice.route = &snapshot
+		if t.live != nil {
+			t.live.close(snapshot)
 		}
 		out = append(out, notice)
 		t.endNotice = nil

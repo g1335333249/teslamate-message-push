@@ -79,7 +79,9 @@ docker compose logs -f teslamate-message-push
 
 ### 打开交互地图
 
-自动推送和「最近行程」可附上「打开交互地图」按钮。网页支持拖动和缩放，按当前级别加载道路底图，保留实际 GPS 轨迹、起终点和能耗分色。
+自动推送和「最近行程」可附上「打开交互地图」按钮。网页支持拖动和缩放，保留实际 GPS 轨迹、起终点和能耗分色。行程开始通知发出后，用同一个链接可查看起点、已行驶路线和最新位置，页面约每 2 秒读取一次 TeslaMate 已上报的定位。页面会标出最近上报时间，定位间断处留空。行程结束后，开始卡片里的链接也会显示最终路线。
+
+如果自定义了 `EVENTS`，请包含 `drive_start` 以接收行程开始卡片。
 
 在 `.env` 设置飞书使用者的设备能访问的地址。如果反向代理在同一个 Docker 网络，可按下例配置并将该地址下的 `/trip-maps/` 转发给 `teslamate-message-push:8090`，保留请求路径。执行 `./update.sh` 后重新查询最近行程，或等待下一条行程通知。
 
@@ -90,7 +92,14 @@ HEALTH_LISTEN=0.0.0.0:8090
 
 如果反向代理运行在 Docker 宿主机，可在现有 `compose.override.yaml` 中为服务加上 `ports: ["127.0.0.1:8090:8090"]`，再将 `/trip-maps/` 转发至 `127.0.0.1:8090`。关闭代理对该路径的访问日志可以避免记录私密地图链接。
 
-网页复用已配置的 XYZ 道路底图，留空时使用 OpenStreetMap。手机或电脑需要能加载所用底图。每张地图通过独立的私密链接访问，有效期 7 天，链接在容器重启后继续有效。持有链接的访客可以查看对应行程。[OpenStreetMap 瓦片服务](https://operations.osmfoundation.org/policies/tiles/)
+如需在网页上使用高德交互底图，在高德开放平台创建 **Web 端（JS API）** Key，将地图域名加入该 Key 的白名单，并配置以下两项。服务通过现有 `/trip-maps/` 路径处理高德安全密钥。[高德 JS API 申请指南](https://lbs.amap.com/api/javascript-api-v2/prerequisites) · [高德 JS API 安全密钥](https://lbs.amap.com/api/javascript-api-v2/guide/abc/jscode)
+
+```dotenv
+AMAP_JS_API_KEY=你的Web端JSAPIKey
+AMAP_JS_SECURITY_CODE=你的JSAPI安全密钥
+```
+
+未启用高德交互底图或高德加载失败时，网页使用配置的 XYZ 底图，默认使用 OpenStreetMap。每条行程通过有效期 7 天的独立链接访问，持有链接的访客可查看行驶位置与轨迹。已保存的路线在容器重启后仍可访问，重启会中断当时进行中的实时追踪。[OpenStreetMap 瓦片服务](https://operations.osmfoundation.org/policies/tiles/)
 
 ## 用车总结与哨兵耗电
 
@@ -178,6 +187,8 @@ Compose 的容器健康检查探测 `/healthz`，可通过 Docker 容器状态�
 | `FEISHU_COMMAND_CHAT_IDS` | 允许主动查询的群 ID，逗号分隔。留空时关闭群内查询。 |
 | `MQTT_POWER_UNIT` | 默认使用 TeslaMate 的 `kw`。如果数据源上报瓦特，设为 `w`。[TeslaMate MQTT 自动发现的功率单位](https://github.com/teslamate-org/teslamate/blob/main/elixir/lib/teslamate/mqtt/pubsub/home_assistant.ex) |
 | `AMAP_WEB_API_KEY` | 可选，高德 Web 服务 API Key，启用国内道路底图与缺失地点的逆地理编码。 |
+| `AMAP_JS_API_KEY` | 可选，高德 Web 端 JS API Key，启用网页的高德交互底图。 |
+| `AMAP_JS_SECURITY_CODE` | 与 `AMAP_JS_API_KEY` 配套的安全密钥，由服务端使用。 |
 | `TRIP_MAP_PUBLIC_URL` | 可选，飞书使用者可访问的交互地图服务基址，例如 `https://maps.example.com`。 |
 | `TRIP_MAP_TILE_MAX_ZOOM` | XYZ 瓦片原生缩放级别上限，默认 `19`。短行程可在原生底图上继续放大。 |
 | `TRIP_ENERGY_LOW_WH_KM`、`TRIP_ENERGY_HIGH_WH_KM` | 绿色和红色的分界值，默认分别为 `150`、`220` Wh/km。 |

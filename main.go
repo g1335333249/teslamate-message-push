@@ -226,7 +226,20 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	trackTires := cfg.eventEnabled(tirePressure)
 	fields := append([]string(nil), vehicleTopics...)
 	tracker := tracker{cars: make(map[int]*vehicle), threshold: cfg.lowBatteryPct, trackTrips: trackTrips,
-		powerScale: cfg.powerScale, trackCharges: trackCharges}
+		powerScale: cfg.powerScale, trackCharges: trackCharges, trackLive: cfg.mapStyle.pages != nil && cfg.eventEnabled(driveStart)}
+	if tracker.trackLive {
+		defer func() {
+			trackerMu.Lock()
+			defer trackerMu.Unlock()
+			for _, car := range tracker.cars {
+				for _, trip := range []*trip{car.active, car.finishing} {
+					if trip != nil && trip.live != nil {
+						trip.live.close(trip.mapSnapshot())
+					}
+				}
+			}
+		}()
+	}
 	if trackCharges {
 		fields = append(fields, "charging_state", "charge_limit_soc", "charge_energy_added", "scheduled_charging_start_time", "plugged_in")
 	}

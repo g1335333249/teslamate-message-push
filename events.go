@@ -88,6 +88,7 @@ type tracker struct {
 	cars         map[int]*vehicle
 	threshold    int
 	trackTrips   bool
+	trackLive    bool
 	powerScale   float64
 	trackCharges bool
 	parkingDelay time.Duration
@@ -115,6 +116,9 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			car.lastFix = &point
 			if !retained && car.active != nil {
 				car.active.location(point, now)
+				if car.active.live != nil {
+					car.active.live.update(car.active.mapSnapshot())
+				}
 			}
 			if !retained && car.finishing != nil && car.active == nil {
 				car.finishing.location(point, now)
@@ -161,8 +165,14 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			if !car.active.partial && now.Sub(car.lastPowerAt) <= driveGrace {
 				car.active.power(car.lastPower, t.powerScale, now)
 			}
+			if t.trackLive && !car.active.partial {
+				car.active.live = &liveTripMap{route: car.active.mapSnapshot()}
+			}
 		}
 		if retained && value != "driving" {
+			if car.active != nil && car.active.live != nil {
+				car.active.live.close(car.active.mapSnapshot())
+			}
 			car.active = nil
 		}
 		if t.trackCharges && !retained && value == "charging" && previous != value {
