@@ -167,7 +167,7 @@ func formatGeofenceCard(name string, alert geofenceAlert) feishuCard {
 func formatSentryAlert(name string, alert sentryAlert) feishuCard {
 	card := newTeslaMateCard(eventTitles[sentryEnergy], "orange")
 	points := alert.from - alert.to
-	highlight := fmt.Sprintf("**下降 %d 个百分点**", points)
+	highlight := fmt.Sprintf("**下降%d%%**", points)
 	if alert.capacity > 0 {
 		highlight += fmt.Sprintf("　·　估算耗电 **%.2f kWh**", alert.capacity*float64(points)/100)
 	}

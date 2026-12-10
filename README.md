@@ -12,7 +12,7 @@
 | `low_battery` | 电量从阈值以上降到阈值或以下，默认 20% |
 | `update_available` | 软件更新状态由无更新变为有更新 |
 | `sentry_energy` | 停车且开启哨兵期间，电量每累计下降到提醒阈值 |
-| `standby_drain` | 哨兵关闭期间连续观测到停车至少 6 小时，电量累计下降至少 4 个百分点时提醒一次 |
+| `standby_drain` | 哨兵关闭期间连续观测到停车至少 6 小时，电量累计下降至少 4% 时提醒一次 |
 | `parking_safety` | 停车后默认等待 5 分钟，提醒仍未上锁或未关的车门、车窗和前后备厢 |
 | `tire_pressure` | 车辆新上报胎压告警时显示对应车轮与最近读数 |
 | `geofence` | 到达或离开 `GEOFENCE_NAMES` 中指定的 TeslaMate 地理围栏 |
@@ -132,9 +132,9 @@ GRANT SELECT ON TABLE public.cars, public.settings, public.drives, public.positi
 docker compose run --rm teslamate-message-push --test-report-card
 ```
 
-哨兵提醒默认每累计下降 2 个百分点触发一次，同一停车期间回升后再次跌到已记录电量时不会重复计入。设置 `SENTRY_DRAIN_PERCENT` 可修改阈值，填写 `SENTRY_BATTERY_KWH=1:60,2:75` 可按各车的可用容量同时显示估算 kWh。掉电可能包含其他停车用电。该数据从服务启用后按 MQTT 观察，连接中断和启用前的哨兵掉电不回填。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
+哨兵提醒默认每累计下降 2% 触发一次，同一停车期间回升后再次跌到已记录电量时不会重复计入。设置 `SENTRY_DRAIN_PERCENT` 可修改阈值，填写 `SENTRY_BATTERY_KWH=1:60,2:75` 可按各车的可用容量同时显示估算 kWh。掉电可能包含其他停车用电。该数据从服务启用后按 MQTT 观察，连接中断和启用前的哨兵掉电不回填。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
-哨兵关闭期间的停车掉电单独记录，默认观测至少 6 小时且累计下降至少 4 个百分点后推送一次。同一次观测即使继续掉电，也只发一次提醒，已观测到的掉电继续计入总结。可通过 `STANDBY_MIN_HOURS` 和 `STANDBY_DRAIN_PERCENT` 调整阈值。驾驶、充电、哨兵开启或 MQTT 断线会结束当前观测。
+哨兵关闭期间的停车掉电单独记录，默认观测至少 6 小时且累计下降至少 4% 后推送一次。同一次观测即使继续掉电，也只发一次提醒，已观测到的掉电继续计入总结。可通过 `STANDBY_MIN_HOURS` 和 `STANDBY_DRAIN_PERCENT` 调整阈值。驾驶、充电、哨兵开启或 MQTT 断线会结束当前观测。
 
 哨兵提醒卡片突出显示累计掉电、起算电量和最新电量。可以用模拟数据向飞书群发一张演示卡片。
 
@@ -194,9 +194,9 @@ Compose 的容器健康检查探测 `/healthz`，可通过 Docker 容器状态�
 | `TRIP_ENERGY_LOW_WH_KM`、`TRIP_ENERGY_HIGH_WH_KM` | 绿色和红色的分界值，默认分别为 `150`、`220` Wh/km。 |
 | `TESLAMATE_DATABASE_URL` | TeslaMate PostgreSQL 只读连接串。配置后启用日报、周报和月报。 |
 | `REPORT_TIMEZONE` | 用车报告和 Compose 容器应用日志的时区，默认 `Asia/Shanghai`。 |
-| `SENTRY_DRAIN_PERCENT` | 哨兵开启期间停车掉电的通知阈值，默认 2 个百分点。 |
+| `SENTRY_DRAIN_PERCENT` | 哨兵开启期间停车掉电的通知阈值，默认 2%。 |
 | `SENTRY_BATTERY_KWH` | 可选，按车辆 ID 配置可用电池容量，格式为 `1:60,2:75`。 |
-| `STANDBY_MIN_HOURS`、`STANDBY_DRAIN_PERCENT` | 哨兵关闭时的停车掉电告警阈值，默认至少 `6` 小时且下降 `4` 个百分点。 |
+| `STANDBY_MIN_HOURS`、`STANDBY_DRAIN_PERCENT` | 哨兵关闭时的停车掉电告警阈值，默认至少 `6` 小时且下降 `4%`。 |
 | `HEALTH_ALERT_AFTER_MINUTES` | 持续故障告警的等待分钟数，默认 `5`，设为 `0` 关闭飞书告警。 |
 | `HEALTH_LISTEN` | Compose 的健康端点监听地址，默认 `127.0.0.1:8090`。独立运行时留空表示关闭 HTTP 端点。 |
 | `HEALTH_FEISHU_WEBHOOK_URL`、`HEALTH_FEISHU_WEBHOOK_SECRET` | 可选的故障告警机器人配置。留空时沿用主群 Webhook。 |

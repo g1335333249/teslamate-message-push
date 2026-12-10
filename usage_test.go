@@ -53,7 +53,7 @@ func TestUsageComparisonAndCostCoverage(t *testing.T) {
 	w := latestReport(weekly, time.Date(2026, 6, 8, 10, 0, 0, 0, time.UTC))
 	card := formatUsageReport(w, []vehicleUsage{current}, map[int]int{1: 2}, nil,
 		newUsageComparison([]vehicleUsage{previous}, map[int]int{1: 4}))
-	if changes := card.Elements[5].Content; changes != "**较上周**\n行驶里程 +20.00 km\n平均能耗 -20 Wh/km\n哨兵停车掉电 -2 个百分点" {
+	if changes := card.Elements[5].Content; changes != "**较上周**\n行驶里程 +20.00 km\n平均能耗 -20 Wh/km\n哨兵停车掉电 -2%" {
 		t.Fatalf("wrong week-over-week figures: %s", changes)
 	}
 	columns := card.Elements[4].Columns
@@ -67,6 +67,9 @@ func TestUsageComparisonAndCostCoverage(t *testing.T) {
 	current.distanceDrives = 2
 	if got := usageChanges(monthly, current, previous, 2, 0); got != "**较上月**\n哨兵停车掉电上期暂无记录" {
 		t.Fatalf("missing history was displayed as zero: %s", got)
+	}
+	if got := usageChanges(monthly, current, previous, 0, 4); got != "**较上月**\n哨兵停车掉电本期暂无记录，上期 4%" {
+		t.Fatalf("wrong display for previous parking drain: %s", got)
 	}
 }
 
@@ -178,7 +181,7 @@ func TestUsageStorePersistsDeliveryAndSentry(t *testing.T) {
 	if err != nil || totals[7] != (parkingDrainTotal{points: 5, rangePoints: 3, rangeKM: -10.5}) {
 		t.Fatalf("sentry loss lost after reopen: %v, %v", totals, err)
 	}
-	if detail := parkingRangeDetail(totals[7]); detail != "表显续航减少 10.5 km（覆盖 3/5 个百分点）" {
+	if detail := parkingRangeDetail(totals[7]); detail != "表显续航减少 10.5 km（覆盖掉电 3%，累计掉电 5%）" {
 		t.Fatalf("report should show partial range coverage: %s", detail)
 	}
 }
@@ -187,14 +190,14 @@ func TestUsageCardReportsMissingAndEstimatedEnergy(t *testing.T) {
 	w := latestReport(daily, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
 	card := formatUsageReport(w, []vehicleUsage{
 		{id: 1, name: "测试车", drives: 2, distanceDrives: 2, energyDrives: 1, distanceKM: 12, drivingSeconds: 2400, drivingKWh: 1.5, energyDistanceKM: 10, energyWithDistanceKWh: 1.5, charges: 1, energyCharges: 1, chargedKWh: 5},
-		{id: 2, drives: 1},
+		{id: 2, drives: 1, standbyDrain: parkingDrainTotal{points: 4}},
 	}, map[int]int{1: 2}, map[int]float64{1: 60}, nil)
 	wantRows := []struct {
 		index       int
 		left, right []string
 	}{
 		{2, []string{"行驶里程", "**12.00 km**", "2 段行程 · 40 分钟"}, []string{"行驶净耗电", "1.50 kWh", "平均 150 Wh/km", "覆盖 1/2 段"}},
-		{3, []string{"充入电量", "**5.00 kWh**"}, []string{"哨兵停车掉电", "**2 个百分点**", "约 1.20 kWh"}},
+		{3, []string{"充入电量", "**5.00 kWh**"}, []string{"哨兵停车掉电", "**2%**", "约 1.20 kWh"}},
 		{6, []string{"行驶里程", "**暂无数据**"}, []string{"行驶净耗电", "**暂无数据**"}},
 	}
 	for _, want := range wantRows {
@@ -210,6 +213,9 @@ func TestUsageCardReportsMissingAndEstimatedEnergy(t *testing.T) {
 				}
 			}
 		}
+	}
+	if got := card.Elements[8].Content; got != "哨兵关闭停车掉电　**4%**" {
+		t.Fatalf("wrong standby drain display: %s", got)
 	}
 }
 

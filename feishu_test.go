@@ -72,7 +72,7 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 		lowBattery:        {"表显续航", "420.0 km"},
 		updateAvailable:   {"表显续航", "420.0 km"},
 		sentryEnergy:      {"表显续航", "420.0 → 404.5 km", "减少 15.5 km"},
-		standbyDrain:      {"表显续航", "420.0 → 404.5 km", "减少 15.5 km"},
+		standbyDrain:      {"下降3%", "表显续航", "420.0 → 404.5 km", "减少 15.5 km"},
 	}
 	cases := []struct {
 		kind, palette, title, detail string
@@ -114,7 +114,7 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 					}
 				}
 				if tc.kind == sentryEnergy {
-					if len(card.Elements) != 5 || !strings.Contains(card.Elements[1].Content, "**下降 3 个百分点**") ||
+					if len(card.Elements) != 5 || !strings.Contains(card.Elements[1].Content, "**下降3%**") ||
 						!strings.Contains(card.Elements[1].Content, "1.80 kWh") || len(card.Elements[2].Columns) != 2 {
 						t.Errorf("Sentry alert missing the highlighted drop or battery comparison: %+v", card.Elements)
 					} else if !strings.Contains(card.Elements[2].Columns[0].Elements[0].Content, "**80%**") ||

@@ -66,7 +66,7 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 			card.Elements = append(card.Elements, usageParkingMetrics(row, points, capacity[row.id]))
 		}
 		if row.standbyDrain.points > 0 {
-			content := fmt.Sprintf("哨兵关闭停车掉电　**%d 个百分点**", row.standbyDrain.points)
+			content := fmt.Sprintf("哨兵关闭停车掉电　**%d%%**", row.standbyDrain.points)
 			if detail := parkingRangeDetail(row.standbyDrain); detail != "" {
 				content += "\n" + detail
 			}
@@ -152,21 +152,21 @@ func usageCostMetrics(row vehicleUsage) cardElement {
 func usageChanges(kind reportKind, row, previous vehicleUsage, points, previousPoints int) string {
 	var changes []string
 	if (row.drives > 0 || previous.drives > 0) && row.drives == row.distanceDrives && previous.drives == previous.distanceDrives {
-		changes = append(changes, "行驶里程 "+formatUsageDelta(row.distanceKM-previous.distanceKM, 2, "km"))
+		changes = append(changes, "行驶里程 "+formatUsageDelta(row.distanceKM-previous.distanceKM, 2, " km"))
 	}
 	if row.energyDistanceKM > 0 && previous.energyDistanceKM > 0 &&
 		row.energyDrives == row.drives && previous.energyDrives == previous.drives &&
 		row.distanceDrives == row.drives && previous.distanceDrives == previous.drives {
 		delta := 1000 * (row.energyWithDistanceKWh/row.energyDistanceKM - previous.energyWithDistanceKWh/previous.energyDistanceKM)
-		changes = append(changes, "平均能耗 "+formatUsageDelta(delta, 0, "Wh/km"))
+		changes = append(changes, "平均能耗 "+formatUsageDelta(delta, 0, " Wh/km"))
 	}
 	switch {
 	case points > 0 && previousPoints > 0:
-		changes = append(changes, "哨兵停车掉电 "+formatUsageDelta(float64(points-previousPoints), 0, "个百分点"))
+		changes = append(changes, "哨兵停车掉电 "+formatUsageDelta(float64(points-previousPoints), 0, "%"))
 	case points > 0:
 		changes = append(changes, "哨兵停车掉电上期暂无记录")
 	case previousPoints > 0:
-		changes = append(changes, fmt.Sprintf("哨兵停车掉电本期暂无记录，上期 %d 个百分点", previousPoints))
+		changes = append(changes, fmt.Sprintf("哨兵停车掉电本期暂无记录，上期 %d%%", previousPoints))
 	}
 	if len(changes) == 0 {
 		return ""
@@ -178,11 +178,11 @@ func usageChanges(kind reportKind, row, previous vehicleUsage, points, previousP
 	return "**" + label + "**\n" + strings.Join(changes, "\n")
 }
 
-func formatUsageDelta(delta float64, decimals int, unit string) string {
+func formatUsageDelta(delta float64, decimals int, suffix string) string {
 	if math.Round(delta*math.Pow10(decimals)) == 0 {
 		return "持平"
 	}
-	return fmt.Sprintf("%+.*f %s", decimals, delta, unit)
+	return fmt.Sprintf("%+.*f%s", decimals, delta, suffix)
 }
 
 func usageParkingMetrics(row vehicleUsage, points int, capacity float64) cardElement {
@@ -198,7 +198,7 @@ func usageParkingMetrics(row vehicleUsage, points int, capacity float64) cardEle
 	}
 	drain, drainDetail := "暂无记录", ""
 	if points > 0 {
-		drain = fmt.Sprintf("%d 个百分点", points)
+		drain = fmt.Sprintf("%d%%", points)
 		if capacity > 0 {
 			drainDetail = fmt.Sprintf("约 %.2f kWh", capacity*float64(points)/100)
 		}
@@ -221,7 +221,7 @@ func parkingRangeDetail(total parkingDrainTotal) string {
 	}
 	detail := "表显续航" + ratedRangeDelta(total.rangeKM)
 	if total.rangePoints < total.points {
-		detail += fmt.Sprintf("（覆盖 %d/%d 个百分点）", total.rangePoints, total.points)
+		detail += fmt.Sprintf("（覆盖掉电 %d%%，累计掉电 %d%%）", total.rangePoints, total.points)
 	}
 	return detail
 }
