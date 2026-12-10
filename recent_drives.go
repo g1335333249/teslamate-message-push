@@ -21,6 +21,7 @@ type historicalDrive struct {
 	startAddress, endAddress   sql.NullInt64
 	startGeofence, endGeofence sql.NullInt64
 	origin, destination        string
+	startReading, endReading   tripReadings
 	route                      tripMap
 }
 
@@ -28,8 +29,11 @@ func readRecentDrives(ctx context.Context, db *sql.DB, selected map[int]bool) ([
 	rows, err := db.QueryContext(ctx, `
 SELECT d.id, c.id, coalesce(c.name, ''), d.start_date, d.end_date, d.distance,
        `+completedDriveEnergySQL+`,
-       d.start_address_id, d.end_address_id, d.start_geofence_id, d.end_geofence_id
+       d.start_address_id, d.end_address_id, d.start_geofence_id, d.end_geofence_id,
+       a.battery_level, z.battery_level, d.start_rated_range_km, d.end_rated_range_km
 FROM drives d JOIN cars c ON c.id = d.car_id
+LEFT JOIN positions a ON a.id = d.start_position_id
+LEFT JOIN positions z ON z.id = d.end_position_id
 CROSS JOIN (SELECT coalesce((SELECT preferred_range::text FROM settings LIMIT 1), 'rated') AS range_kind) b
 WHERE d.end_date IS NOT NULL AND ($1::int[] IS NULL OR c.id = ANY($1))
 ORDER BY d.end_date DESC, d.id DESC
@@ -41,10 +45,17 @@ LIMIT 3`, sqlIDs(selected))
 	var drives []historicalDrive
 	for rows.Next() {
 		var d historicalDrive
+		var from, to sql.Null[int]
+		var startRange, endRange sql.NullFloat64
 		if err := rows.Scan(&d.id, &d.carID, &d.carName, &d.start, &d.end, &d.distance, &d.energy,
-			&d.startAddress, &d.endAddress, &d.startGeofence, &d.endGeofence); err != nil {
+			&d.startAddress, &d.endAddress, &d.startGeofence, &d.endGeofence,
+			&from, &to, &startRange, &endRange); err != nil {
 			return nil, err
 		}
+		if from.Valid && to.Valid && from.V >= 0 && from.V <= 100 && to.V >= 0 && to.V <= 100 {
+			d.startReading.battery, d.endReading.battery = &from.V, &to.V
+		}
+		d.startReading.ratedRangeKM, d.endReading.ratedRangeKM = rangeReading(startRange), rangeReading(endRange)
 		drives = append(drives, d)
 	}
 	return drives, rows.Err()
@@ -228,12 +239,15 @@ func historicalDriveMetrics(d historicalDrive, zone *time.Location) []cardElemen
 			efficiency = fmt.Sprintf("平均能耗 **%.0f Wh/km**", d.energy.Float64*1000/d.distance.Float64)
 		}
 	}
+	battery, batteryDetail := batteryChange(d.startReading.battery, d.endReading.battery)
+	ratedRange, rangeDetail := ratedRangeChange(d.startReading.ratedRangeKM, d.endReading.ratedRangeKM)
 	return []cardElement{
 		{Tag: "div", Text: plain(displayCar(d.carID, d.carName))},
 		metricRow(metricColumn("开始时间", start.Format("15:04:05"), start.Format("2006-01-02")),
 			metricColumn("结束时间", end.Format("15:04:05"), end.Format("2006-01-02"))),
 		metricRow(metricColumn("行程耗时", elapsed, ""), metricColumn("行驶里程", distance, "")),
 		metricRow(metricColumn("平均速度", speed, ""), metricColumn("行驶净耗电", energy, efficiency)),
+		metricRow(metricColumn("本次耗电", battery, batteryDetail), metricColumn("表显续航", ratedRange, rangeDetail)),
 	}
 }
 

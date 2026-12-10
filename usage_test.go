@@ -91,12 +91,16 @@ func TestSentryDropOnlyWhileParked(t *testing.T) {
 	step(0, "state", "online", true)
 	step(0, "battery_level", "80", true)
 	step(0, "sentry_mode", "true", true)
+	step(0, ratedRangeTopic, "420.5", true)
 	step(time.Minute, "battery_level", "79", false)
+	step(time.Minute+time.Second, ratedRangeTopic, "415.5", false)
 	if got := commit(time.Minute + sentryGrace); got != nil {
 		t.Fatalf("one point must not notify: %+v", got)
 	}
 	step(2*time.Minute, "battery_level", "78", false)
-	if got := commit(2*time.Minute + sentryGrace); got == nil || got.from != 80 || got.to != 78 {
+	step(2*time.Minute+time.Second, ratedRangeTopic, "410.5", false)
+	if got := commit(2*time.Minute + sentryGrace); got == nil || got.from != 80 || got.to != 78 ||
+		got.fromRangeKM == nil || *got.fromRangeKM != 420.5 || got.toRangeKM == nil || *got.toRangeKM != 410.5 {
 		t.Fatalf("expected a 2 point alarm, got %+v", got)
 	}
 	step(3*time.Minute, "battery_level", "79", false)
@@ -136,10 +140,14 @@ func TestUsageStorePersistsDeliveryAndSentry(t *testing.T) {
 	if _, err := store.activateReports("UTC", midnight(now)); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.recordParkingDrain(w.start, 7, 2, false); err != nil {
+	if err := store.recordParkingDrain(w.start, 7, 2, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.recordParkingDrain(w.end, 7, 3, false); err != nil {
+	delta := -10.5
+	if err := store.recordParkingDrain(w.start.Add(time.Hour), 7, 3, false, &delta); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.recordParkingDrain(w.end, 7, 3, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.markReportSent(w); err != nil {
@@ -166,9 +174,12 @@ func TestUsageStorePersistsDeliveryAndSentry(t *testing.T) {
 	if err != nil || dailySent {
 		t.Fatalf("another cadence was marked sent: %v, %v", dailySent, err)
 	}
-	totals, err := store.sentryTotals(w.start, w.end, map[int]bool{7: true})
-	if err != nil || totals[7] != 2 {
+	totals, err := store.parkingDrainTotals(w.start, w.end, map[int]bool{7: true}, sentryBucket)
+	if err != nil || totals[7] != (parkingDrainTotal{points: 5, rangePoints: 3, rangeKM: -10.5}) {
 		t.Fatalf("sentry loss lost after reopen: %v, %v", totals, err)
+	}
+	if detail := parkingRangeDetail(totals[7]); detail != "表显续航减少 10.5 km（覆盖 3/5 个百分点）" {
+		t.Fatalf("report should show partial range coverage: %s", detail)
 	}
 }
 

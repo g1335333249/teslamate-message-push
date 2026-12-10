@@ -56,17 +56,21 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(name)})
 
 		points := sentry[row.id]
-		if row.drives == 0 && row.charges == 0 && points == 0 && row.standbyPoints == 0 {
+		if row.drives == 0 && row.charges == 0 && points == 0 && row.standbyDrain.points == 0 {
 			card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("本期暂无行驶、充电或停车掉电记录。")})
 		}
 		if row.drives > 0 {
 			card.Elements = append(card.Elements, usageDrivingMetrics(row))
 		}
-		if row.charges > 0 || points > 0 || row.standbyPoints > 0 {
+		if row.charges > 0 || points > 0 || row.standbyDrain.points > 0 {
 			card.Elements = append(card.Elements, usageParkingMetrics(row, points, capacity[row.id]))
 		}
-		if row.standbyPoints > 0 {
-			card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: fmt.Sprintf("哨兵关闭停车掉电　**%d 个百分点**", row.standbyPoints)})
+		if row.standbyDrain.points > 0 {
+			content := fmt.Sprintf("哨兵关闭停车掉电　**%d 个百分点**", row.standbyDrain.points)
+			if detail := parkingRangeDetail(row.standbyDrain); detail != "" {
+				content += "\n" + detail
+			}
+			card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: content})
 		}
 		if w.kind != daily && row.costCharges > 0 {
 			card.Elements = append(card.Elements, usageCostMetrics(row))
@@ -198,11 +202,28 @@ func usageParkingMetrics(row vehicleUsage, points int, capacity float64) cardEle
 		if capacity > 0 {
 			drainDetail = fmt.Sprintf("约 %.2f kWh", capacity*float64(points)/100)
 		}
+		if detail := parkingRangeDetail(row.sentryDrain); detail != "" {
+			if drainDetail != "" {
+				drainDetail += "\n"
+			}
+			drainDetail += detail
+		}
 	}
 	return metricRow(
 		metricColumn("充入电量", charge, chargeDetail),
 		metricColumn("哨兵停车掉电", drain, drainDetail),
 	)
+}
+
+func parkingRangeDetail(total parkingDrainTotal) string {
+	if total.rangePoints == 0 {
+		return ""
+	}
+	detail := "表显续航" + ratedRangeDelta(total.rangeKM)
+	if total.rangePoints < total.points {
+		detail += fmt.Sprintf("（覆盖 %d/%d 个百分点）", total.rangePoints, total.points)
+	}
+	return detail
 }
 
 func sampleUsageReport(now time.Time) feishuCard {
@@ -211,7 +232,8 @@ func sampleUsageReport(now time.Time) feishuCard {
 		distanceKM: 386.42, drivingSeconds: (11*60 + 28) * 60,
 		drivingKWh: 61.52, energyDistanceKM: 386.42, energyWithDistanceKWh: 61.52,
 		charges: 3, energyCharges: 3, chargedKWh: 48.2, costCharges: 3, chargeCost: 53.4,
-		standbyPoints: 4,
+		sentryDrain:  parkingDrainTotal{points: 3, rangePoints: 3, rangeKM: -15.5},
+		standbyDrain: parkingDrainTotal{points: 4, rangePoints: 4, rangeKM: -20},
 		chargingKinds: []chargeGroup{
 			{category: "home", sessions: 2, metered: 2, priced: 2, paired: 2, added: 30.2, cost: 21, delta: 3, pricedKWh: 33.2, matchedCost: 21},
 			{category: "supercharger", sessions: 1, metered: 1, priced: 1, added: 18, cost: 32.4, pricedKWh: 18, matchedCost: 32.4},

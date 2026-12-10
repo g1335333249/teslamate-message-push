@@ -75,10 +75,15 @@ func TestChargingSummaryUsesFinalReadings(t *testing.T) {
 			end := start.Add(time.Hour)
 			tracker.apply(1, "state", "online", true, start)
 			tracker.apply(1, "battery_level", "42", true, start)
+			tracker.apply(1, ratedRangeTopic, "210.5", true, start)
 			tracker.apply(1, "charge_limit_soc", "80", true, start)
 			tracker.apply(1, "charging_state", "Stopped", true, start)
 			tracker.apply(1, "charge_energy_added", "0", false, start)
-			tracker.apply(1, "state", "charging", false, start)
+			startEvents := tracker.apply(1, "state", "charging", false, start)
+			if len(startEvents) != 1 || startEvents[0].kind != chargeStart || !startEvents[0].occurredAt.Equal(start) ||
+				startEvents[0].ratedRangeKM == nil || *startEvents[0].ratedRangeKM != 210.5 {
+				t.Fatalf("charge start missing time or range: %+v", startEvents)
+			}
 			tracker.apply(1, "charge_energy_added", "14.2", false, end.Add(-time.Minute))
 			if tc.status != "" && !tc.afterState {
 				tracker.apply(1, "charging_state", tc.status, false, end.Add(-time.Second))
@@ -88,6 +93,7 @@ func TestChargingSummaryUsesFinalReadings(t *testing.T) {
 				tracker.apply(1, "charging_state", tc.status, false, end.Add(time.Second))
 			}
 			tracker.apply(1, "battery_level", tc.battery, false, end.Add(time.Second))
+			tracker.apply(1, ratedRangeTopic, "315.5", false, end.Add(2*time.Second))
 			tracker.apply(1, "charge_energy_added", "0", false, end.Add(time.Second))
 			if tc.scheduled {
 				tracker.apply(1, "scheduled_charging_start_time", end.Add(time.Hour).Format(time.RFC3339), false, end.Add(time.Second))
@@ -109,6 +115,10 @@ func TestChargingSummaryUsesFinalReadings(t *testing.T) {
 			}
 			if summary.from == nil || *summary.from != 42 || summary.added == nil || *summary.added != 14.2 || summary.duration != time.Hour {
 				t.Errorf("wrong charging metrics: %+v", summary)
+			}
+			if !summary.start.Equal(start) || !summary.end.Equal(end) || summary.startRangeKM == nil || *summary.startRangeKM != 210.5 ||
+				summary.endRangeKM == nil || *summary.endRangeKM != 315.5 {
+				t.Errorf("wrong charging range or event time: %+v", summary)
 			}
 			if got := car.notices(end.Add(time.Minute)); len(got) != 0 {
 				t.Fatalf("repeated charging summary: %+v", got)

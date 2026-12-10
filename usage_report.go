@@ -136,7 +136,7 @@ func sendUsageReport(ctx context.Context, cfg config, store *usageStore, db *sql
 	if err != nil {
 		return err
 	}
-	points, err := store.sentryTotals(w.start, w.end, cfg.carIDs)
+	sentry, err := store.parkingDrainTotals(w.start, w.end, cfg.carIDs, sentryBucket)
 	if err != nil {
 		return err
 	}
@@ -145,7 +145,8 @@ func sendUsageReport(ctx context.Context, cfg config, store *usageStore, db *sql
 		return err
 	}
 	for i := range rows {
-		rows[i].standbyPoints = standby[rows[i].id]
+		rows[i].sentryDrain = sentry[rows[i].id]
+		rows[i].standbyDrain = standby[rows[i].id]
 	}
 	if w.kind == monthly {
 		groups, err := readChargeBreakdown(queryCtx, db, w, cfg.carIDs, cfg.homeChargingIDs)
@@ -169,7 +170,7 @@ func sendUsageReport(ctx context.Context, cfg config, store *usageStore, db *sql
 		}
 		comparison = newUsageComparison(previousRows, previousPoints)
 	}
-	card := formatUsageReport(w, rows, points, cfg.sentryCapacity, comparison)
+	card := formatUsageReport(w, rows, parkingDrainPoints(sentry), cfg.sentryCapacity, comparison)
 	appendQuietDigest(&card, quiet, rows)
 	if err := destination.sendCard(ctx, card); err != nil {
 		return err

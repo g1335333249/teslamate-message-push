@@ -264,9 +264,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			defer trackerMu.Unlock()
 			vehicles := make([]vehicleSnapshot, 0, len(tracker.cars))
 			for _, car := range tracker.cars {
-				car.ratedRangeKM, car.odometerKM = nil, nil
-				car.lastSpeed, car.lastSpeedAt = nil, time.Time{}
-				vehicles = append(vehicles, vehicleSnapshot{car.id, car.name, car.state, car.battery, car.batteryAt})
+				vehicles = append(vehicles, vehicleSnapshot{id: car.id, name: car.name, state: car.state, battery: car.battery, batteryAt: car.batteryAt, ratedRangeKM: car.ratedRangeKM})
 			}
 			return vehicles, health.healthy(healthMQTT)
 		}
@@ -297,6 +295,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 				continue
 			}
 			item.observedAt = time.Now()
+			item.zone = cfg.reportZone
 			select {
 			case pending <- item:
 			default:
@@ -360,6 +359,8 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			trackerMu.Lock()
 			clear(parkingWatches)
 			for _, car := range tracker.cars {
+				car.ratedRangeKM, car.odometerKM = nil, nil
+				car.lastSpeed, car.lastSpeedAt = nil, time.Time{}
 				car.parking = parkingWatch{notified: car.parking.notified}
 				car.charge = chargeWatch{}
 				car.tires = tireWatch{}
@@ -402,7 +403,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		}
 		now, value, retained := time.Now(), string(msg.Payload()), msg.Retained()
 		dispatch(tracker.apply(carID, field, value, retained, now))
-		if (trackSentry || trackStandby) && (field == "state" || field == "sentry_mode" || field == "battery_level") {
+		if (trackSentry || trackStandby) && (field == "state" || field == "sentry_mode" || field == "battery_level" || field == ratedRangeTopic) {
 			watch := parkingWatches[carID]
 			if watch == nil {
 				watch = &drainWatches{standby: sentryWatch{standby: true, minAge: cfg.standbyMinAge}}

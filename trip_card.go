@@ -19,6 +19,23 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 	if route == nil {
 		route = &tripMap{}
 	}
+	start, end := route.started, route.ended
+	if route.partial {
+		start = time.Time{}
+	}
+	if m != nil && !m.startAt.IsZero() {
+		start, end = m.startAt, m.endAt
+	}
+	if item.kind == driveStart {
+		if start.IsZero() {
+			start = item.occurredAt
+		}
+		if item.ratedRangeKM != nil {
+			details += fmt.Sprintf("\n表显续航：%.1f km", *item.ratedRangeKM)
+		}
+	} else if end.IsZero() {
+		end = item.occurredAt
+	}
 	legs, distance := route.energyLegs(style.lowWhKM, style.highWhKM)
 	if item.kind == driveEnd && !route.ended.IsZero() {
 		card.Header.Template = "green"
@@ -36,8 +53,11 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 		}
 	}
 	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(details)})
+	appendEventTime(&card, "开始时间", start, item.zone)
 	if item.kind == driveEnd {
+		appendEventTime(&card, "结束时间", end, item.zone)
 		var metrics tripMetrics
+		metrics.end.ratedRangeKM = item.ratedRangeKM
 		if m != nil {
 			metrics = *m
 		}

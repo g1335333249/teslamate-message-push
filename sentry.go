@@ -11,21 +11,25 @@ const sentryGrace = 2 * time.Second
 type sentryDrop struct {
 	at, ready time.Time
 	level     int
+	rangeKM   *float64
+	confirmed bool
 }
 
 type sentryWatch struct {
-	standby           bool
-	minAge            time.Duration
-	mode              bool
-	modeKnown         bool
-	parked            bool
-	battery           *int
-	armedAt           time.Time
-	floor, notifiedAt int
-	hasBaseline       bool
-	startedAt         time.Time
-	alerted           bool
-	pending           *sentryDrop
+	standby                       bool
+	minAge                        time.Duration
+	mode                          bool
+	modeKnown                     bool
+	parked                        bool
+	battery                       *int
+	ratedRangeKM                  *float64
+	armedAt                       time.Time
+	floor, notifiedAt             int
+	floorRangeKM, notifiedRangeKM *float64
+	hasBaseline                   bool
+	startedAt                     time.Time
+	alerted                       bool
+	pending                       *sentryDrop
 }
 
 // Retained observations can establish a baseline but cannot report a drop.
@@ -54,6 +58,8 @@ func (w *sentryWatch) apply(field, value string, retained bool, now time.Time) {
 			return
 		}
 		w.battery = &level
+	case ratedRangeTopic:
+		w.ratedRangeKM = nonnegativeReading(value)
 	default:
 		return
 	}
@@ -71,6 +77,7 @@ func (w *sentryWatch) apply(field, value string, retained bool, now time.Time) {
 				w.startedAt = now
 			}
 			w.floor, w.notifiedAt, w.hasBaseline = *w.battery, *w.battery, true
+			w.floorRangeKM, w.notifiedRangeKM = w.ratedRangeKM, w.ratedRangeKM
 		}
 		w.pending = nil
 		return
@@ -95,24 +102,36 @@ func (w *sentryWatch) tracking() bool {
 
 func (w *sentryWatch) commit(now time.Time, store *usageStore, carID, threshold int) (*sentryAlert, error) {
 	if w.pending != nil && !now.Before(w.pending.ready) {
-		drop := *w.pending
+		drop := w.pending
+		if !drop.confirmed {
+			drop.rangeKM, drop.confirmed = w.ratedRangeKM, true
+		}
 		points := w.floor - drop.level
-		if err := store.recordParkingDrain(drop.at, carID, points, w.standby); err != nil {
+		var rangeDelta *float64
+		if w.floorRangeKM != nil && drop.rangeKM != nil {
+			km := *drop.rangeKM - *w.floorRangeKM
+			rangeDelta = &km
+		}
+		if err := store.recordParkingDrain(drop.at, carID, points, w.standby, rangeDelta); err != nil {
 			w.pending.ready = now.Add(10 * time.Second)
 			return nil, err
 		}
-		w.floor, w.pending = drop.level, nil
+		w.floor, w.floorRangeKM, w.pending = drop.level, drop.rangeKM, nil
 	}
 	if !w.hasBaseline || w.notifiedAt-w.floor < threshold || w.alerted || now.Sub(w.startedAt) < w.minAge {
 		return nil, nil
 	}
-	alert := &sentryAlert{from: w.notifiedAt, to: w.floor, duration: now.Sub(w.startedAt)}
-	w.notifiedAt, w.alerted = w.floor, w.standby
+	alert := &sentryAlert{
+		from: w.notifiedAt, to: w.floor, duration: now.Sub(w.startedAt),
+		fromRangeKM: w.notifiedRangeKM, toRangeKM: w.floorRangeKM,
+	}
+	w.notifiedAt, w.notifiedRangeKM, w.alerted = w.floor, w.floorRangeKM, w.standby
 	return alert, nil
 }
 
 type sentryAlert struct {
-	from, to int
-	capacity float64
-	duration time.Duration
+	from, to               int
+	fromRangeKM, toRangeKM *float64
+	capacity               float64
+	duration               time.Duration
 }

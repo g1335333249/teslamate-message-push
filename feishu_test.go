@@ -58,6 +58,22 @@ func TestFeishuWebhook(t *testing.T) {
 
 func TestFeishuVehicleEventCards(t *testing.T) {
 	level := 77
+	start := time.Date(2026, 12, 10, 0, 23, 45, 0, time.UTC)
+	end := start.Add(time.Hour)
+	zone := time.FixedZone("Asia/Shanghai", 8*3600)
+	fromRange, toRange := 420.0, 404.5
+	chargeFromRange := 210.5
+	wantDetails := map[string][]string{
+		driveStart:        {"开始时间　2026-12-10 08:23:45", "表显续航：420.0 km"},
+		driveEnd:          {"开始时间　2026-12-10 08:23:45", "结束时间　2026-12-10 09:23:45"},
+		chargeStart:       {"开始时间　2026-12-10 08:23:45", "表显续航", "420.0 km"},
+		chargeEnd:         {"开始时间　2026-12-10 08:23:45", "结束时间　2026-12-10 09:23:45", "210.5 → 404.5 km", "增加 194.0 km"},
+		chargeInterrupted: {"开始时间　2026-12-10 08:23:45", "中断时间　2026-12-10 09:23:45", "210.5 → 404.5 km"},
+		lowBattery:        {"表显续航", "420.0 km"},
+		updateAvailable:   {"表显续航", "420.0 km"},
+		sentryEnergy:      {"表显续航", "420.0 → 404.5 km", "减少 15.5 km"},
+		standbyDrain:      {"表显续航", "420.0 → 404.5 km", "减少 15.5 km"},
+	}
 	cases := []struct {
 		kind, palette, title, detail string
 	}{
@@ -88,14 +104,17 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 				if card.Header.Title.Content != "TeslaMate · "+title || card.Header.Template != tc.palette {
 					t.Errorf("unexpected card header: %+v", card.Header)
 				}
-				if tc.detail != "" {
-					body, err := json.Marshal(card.Elements)
-					if err != nil || !strings.Contains(string(body), tc.detail) {
-						t.Errorf("expected detail %q: %s (%v)", tc.detail, body, err)
+				body, err := json.Marshal(card.Elements)
+				if err != nil {
+					t.Error(err)
+				}
+				for _, detail := range append([]string{tc.detail}, wantDetails[tc.kind]...) {
+					if !strings.Contains(string(body), detail) {
+						t.Errorf("expected detail %q: %s", detail, body)
 					}
 				}
 				if tc.kind == sentryEnergy {
-					if len(card.Elements) != 4 || !strings.Contains(card.Elements[1].Content, "**下降 3 个百分点**") ||
+					if len(card.Elements) != 5 || !strings.Contains(card.Elements[1].Content, "**下降 3 个百分点**") ||
 						!strings.Contains(card.Elements[1].Content, "1.80 kWh") || len(card.Elements[2].Columns) != 2 {
 						t.Errorf("Sentry alert missing the highlighted drop or battery comparison: %+v", card.Elements)
 					} else if !strings.Contains(card.Elements[2].Columns[0].Elements[0].Content, "**80%**") ||
@@ -107,15 +126,18 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 			}))
 			defer server.Close()
 
-			item := event{kind: tc.kind, carID: 1, battery: &level}
+			item := event{kind: tc.kind, carID: 1, battery: &level, ratedRangeKM: &fromRange, occurredAt: start, zone: zone}
 			switch tc.kind {
 			case driveEnd:
-				item.route = sampleTripEvent(time.Now(), mapStyle{lowWhKM: 150, highWhKM: 220}).route
+				item.route = &tripMap{started: start.Add(2 * time.Second), ended: end.Add(2 * time.Second)}
+				item.tripMetrics = &tripMetrics{startAt: start, endAt: end}
 			case sentryEnergy, standbyDrain:
-				item.sentry = &sentryAlert{from: 80, to: 77, capacity: 60, duration: 6 * time.Hour}
+				item.sentry = &sentryAlert{from: 80, to: 77, capacity: 60, duration: 6 * time.Hour, fromRangeKM: &fromRange, toRangeKM: &toRange}
 			case chargeEnd, chargeInterrupted:
 				from, target, added := 42, 80, 26.4
 				item.charge = &chargeSummary{from: &from, to: &target, target: &target, added: &added, duration: 3*time.Hour + 18*time.Minute, status: "Complete"}
+				item.charge.start, item.charge.end = start, end
+				item.charge.startRangeKM, item.charge.endRangeKM = &chargeFromRange, &toRange
 				if tc.kind == chargeInterrupted {
 					item.charge.status, item.charge.to = "NoPower", &level
 				}

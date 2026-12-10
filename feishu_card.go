@@ -49,14 +49,16 @@ func newTeslaMateCard(title, palette string) feishuCard {
 	return feishuCard{Header: cardHeader{Title: *plain("TeslaMate · " + title), Template: palette}}
 }
 
-func metricColumn(label, value, detail string) cardColumn {
+func metricText(label, value, detail string) cardElement {
 	content := "<font color='grey'>" + label + "</font>\n**" + value + "**"
 	if detail != "" {
 		content += "\n" + detail
 	}
-	return cardColumn{Tag: "column", Width: "weighted", Weight: 1,
-		Elements: []cardElement{{Tag: "markdown", Content: content}},
-	}
+	return cardElement{Tag: "markdown", Content: content}
+}
+
+func metricColumn(label, value, detail string) cardColumn {
+	return cardColumn{Tag: "column", Width: "weighted", Weight: 1, Elements: []cardElement{metricText(label, value, detail)}}
 }
 
 func metricRow(left, right cardColumn) cardElement {

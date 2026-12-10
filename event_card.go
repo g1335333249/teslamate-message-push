@@ -25,7 +25,7 @@ func formatVehicleAlert(item event) feishuCard {
 		return card
 	}
 	if item.charge != nil {
-		return formatChargeCard(item.vehicleName(), item.kind, *item.charge)
+		return formatChargeCard(item.vehicleName(), item.kind, *item.charge, item.zone)
 	}
 	if item.fence != nil {
 		return formatGeofenceCard(item.vehicleName(), *item.fence)
@@ -45,6 +45,12 @@ func formatVehicleAlert(item event) feishuCard {
 	}
 	card := newTeslaMateCard(eventTitles[item.kind], palette)
 	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(item.vehicleName())})
+	switch item.kind {
+	case chargeStart:
+		appendEventTime(&card, "开始时间", item.occurredAt, item.zone)
+	case chargeEnd:
+		appendEventTime(&card, "结束时间", item.occurredAt, item.zone)
+	}
 	if item.kind == parkingSafety {
 		card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: "**" + strings.Join(item.parking, " · ") + "**"})
 		return card
@@ -64,10 +70,25 @@ func formatVehicleAlert(item event) feishuCard {
 			Tag: "markdown", Content: fmt.Sprintf("最近上报电量　**%d%%**", *item.battery),
 		})
 	}
+	if item.ratedRangeKM != nil {
+		card.Elements = append(card.Elements, cardElement{
+			Tag: "markdown", Content: fmt.Sprintf("表显续航　**%.1f km**", *item.ratedRangeKM),
+		})
+	}
 	return card
 }
 
-func formatChargeCard(name, kind string, summary chargeSummary) feishuCard {
+func appendEventTime(card *feishuCard, label string, at time.Time, zone *time.Location) {
+	if at.IsZero() {
+		return
+	}
+	if zone == nil {
+		zone = time.Local
+	}
+	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(label + "　" + at.In(zone).Format("2006-01-02 15:04:05"))})
+}
+
+func formatChargeCard(name, kind string, summary chargeSummary, zone *time.Location) feishuCard {
 	title, palette := "充电结束", "blue"
 	if summary.reachedTarget() {
 		title, palette = "充电完成", "green"
@@ -76,6 +97,12 @@ func formatChargeCard(name, kind string, summary chargeSummary) feishuCard {
 	}
 	card := newTeslaMateCard(title, palette)
 	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(name)})
+	appendEventTime(&card, "开始时间", summary.start, zone)
+	endLabel := "结束时间"
+	if kind == chargeInterrupted {
+		endLabel = "中断时间"
+	}
+	appendEventTime(&card, endLabel, summary.end, zone)
 	var reason string
 	switch {
 	case summary.reachedTarget():
@@ -111,6 +138,8 @@ func formatChargeCard(name, kind string, summary chargeSummary) feishuCard {
 		duration = "用时 " + formatDurationMinutes(int(summary.duration.Round(time.Minute)/time.Minute))
 	}
 	card.Elements = append(card.Elements, metricRow(metricColumn("电量变化", battery, target), metricColumn("充入电量", added, duration)))
+	value, detail := ratedRangeChange(summary.startRangeKM, summary.endRangeKM)
+	card.Elements = append(card.Elements, metricText("表显续航", value, detail))
 	if summary.cost != nil {
 		card.Elements = append(card.Elements, cardNote(fmt.Sprintf("TeslaMate 记录充电费用 %.2f", *summary.cost)))
 	}
@@ -142,6 +171,7 @@ func formatSentryAlert(name string, alert sentryAlert) feishuCard {
 	if alert.capacity > 0 {
 		highlight += fmt.Sprintf("　·　估算耗电 **%.2f kWh**", alert.capacity*float64(points)/100)
 	}
+	value, detail := ratedRangeChange(alert.fromRangeKM, alert.toRangeKM)
 	card.Elements = []cardElement{
 		{Tag: "div", Text: plain(name)},
 		{Tag: "markdown", Content: highlight},
@@ -149,13 +179,15 @@ func formatSentryAlert(name string, alert sentryAlert) feishuCard {
 			metricColumn("本次起算电量", fmt.Sprintf("%d%%", alert.from), ""),
 			metricColumn("最新电量", fmt.Sprintf("%d%%", alert.to), ""),
 		),
+		metricText("表显续航", value, detail),
 		cardNote("停车且开启哨兵期间观测到的掉电，可能包含其他停车用电。"),
 	}
 	return card
 }
 
 func sampleSentryCard() feishuCard {
-	return formatSentryAlert("演示车辆 · 模拟数据", sentryAlert{from: 80, to: 77, capacity: 60})
+	fromRange, toRange := 420.0, 404.5
+	return formatSentryAlert("演示车辆 · 模拟数据", sentryAlert{from: 80, to: 77, capacity: 60, fromRangeKM: &fromRange, toRangeKM: &toRange})
 }
 
 func connectionTestCard() feishuCard {

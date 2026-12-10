@@ -165,6 +165,7 @@ type geofenceAlert struct {
 type chargeSummary struct {
 	start, end                time.Time
 	from, to, target          *int
+	startRangeKM, endRangeKM  *float64
 	added, cost               *float64
 	duration                  time.Duration
 	status                    string
@@ -185,6 +186,7 @@ func (c *chargeSummary) interrupted() bool {
 type chargeWatch struct {
 	started, ended time.Time
 	from, target   *int
+	startRangeKM   *float64
 	energyAt       time.Time
 	energy         *float64
 	first, peak    *float64
@@ -228,8 +230,9 @@ func (c *chargeWatch) apply(field, value string, retained bool, now time.Time) {
 	}
 }
 
-func (c *chargeWatch) start(now time.Time, battery *int) {
+func (c *chargeWatch) start(now time.Time, battery *int, ratedRangeKM *float64) {
 	c.started, c.from = now, battery
+	c.startRangeKM = ratedRangeKM
 	c.first, c.peak = nil, nil
 	if c.energy != nil && !c.energyAt.Before(now.Add(-vehicleAlertGrace)) {
 		c.addEnergySample(c.energy)
@@ -257,6 +260,7 @@ func (c *chargeWatch) endedEvent(car *vehicle) *event {
 	}
 	summary := chargeSummary{
 		start: c.started, end: c.ended, from: c.from, to: car.battery, target: c.target,
+		startRangeKM: c.startRangeKM, endRangeKM: car.ratedRangeKM,
 		futureSchedule: c.schedule.After(c.ended), unplugged: c.plugged != nil && !*c.plugged,
 	}
 	// The detailed and general states can be delivered in either order.
@@ -272,6 +276,7 @@ func (c *chargeWatch) endedEvent(car *vehicle) *event {
 	}
 	c.started, c.ended = time.Time{}, time.Time{}
 	c.from, c.first, c.peak = nil, nil, nil
+	c.startRangeKM = nil
 	return &event{kind: chargeEnd, carID: car.id, carName: car.name, battery: car.battery, charge: &summary}
 }
 

@@ -31,23 +31,28 @@ var eventTitles = map[string]string{
 	parkingSafety: "停车安全提醒", tirePressure: "胎压异常", geofenceChange: "地点提醒",
 }
 
-var vehicleTopics = []string{"display_name", "state", "battery_level", "update_available"}
+const ratedRangeTopic = "rated_battery_range_km"
+
+var vehicleTopics = []string{"display_name", "state", "battery_level", ratedRangeTopic, "update_available"}
 var tripTopics = []string{"location", "power"}
-var tripMetricsTopics = []string{"rated_battery_range_km", "odometer", "speed"}
+var tripMetricsTopics = []string{"odometer", "speed"}
 
 type event struct {
-	kind        string
-	carID       int
-	carName     string
-	battery     *int
-	route       *tripMap
-	tripMetrics *tripMetrics
-	sentry      *sentryAlert
-	charge      *chargeSummary
-	parking     []string
-	tires       []tireAlert
-	fence       *geofenceAlert
-	observedAt  time.Time
+	kind         string
+	carID        int
+	carName      string
+	battery      *int
+	ratedRangeKM *float64
+	route        *tripMap
+	tripMetrics  *tripMetrics
+	sentry       *sentryAlert
+	charge       *chargeSummary
+	parking      []string
+	tires        []tireAlert
+	fence        *geofenceAlert
+	observedAt   time.Time
+	occurredAt   time.Time
+	zone         *time.Location
 }
 
 func (e event) vehicleName() string {
@@ -99,7 +104,7 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 
 	events := car.tripNotices(now)
 	add := func(kind string) {
-		events = append(events, event{kind: kind, carID: carID, carName: car.name, battery: car.battery})
+		events = append(events, event{kind: kind, carID: carID, carName: car.name, battery: car.battery, ratedRangeKM: car.ratedRangeKM, occurredAt: now})
 	}
 	value = strings.TrimSpace(value)
 	switch field {
@@ -164,7 +169,7 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			if pending := car.charge.endedEvent(car); pending != nil {
 				events = append(events, *pending)
 			}
-			car.charge.start(now, car.battery)
+			car.charge.start(now, car.battery, car.ratedRangeKM)
 		}
 		if retained || previous == "" || previous == value {
 			return events
@@ -193,7 +198,7 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			if car.active == nil {
 				add(driveStart)
 			} else {
-				car.active.startNotice = &event{kind: driveStart, carID: carID, carName: car.name, battery: car.battery}
+				car.active.startNotice = &event{kind: driveStart, carID: carID, carName: car.name, battery: car.battery, ratedRangeKM: car.ratedRangeKM}
 			}
 		case "charging":
 			add(chargeStart)
@@ -216,8 +221,12 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		if !retained && previous != nil && *previous > t.threshold && level <= t.threshold {
 			add(lowBattery)
 		}
-	case "rated_battery_range_km":
+	case ratedRangeTopic:
 		car.ratedRangeKM = nonnegativeReading(value)
+		if car.ratedRangeKM != nil && !retained && car.active != nil && car.active.startNotice != nil && car.active.metrics.start.ratedRangeKM == nil {
+			car.active.metrics.start.ratedRangeKM = car.ratedRangeKM
+			car.active.startNotice.ratedRangeKM = car.ratedRangeKM
+		}
 		if ending := car.endingTripMetrics(); !retained && ending != nil && car.ratedRangeKM != nil {
 			ending.ratedRangeKM = car.ratedRangeKM
 		}

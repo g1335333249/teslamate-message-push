@@ -98,17 +98,22 @@ func TestStandbyDrainTracksAcrossSleepAndSeparatesSentry(t *testing.T) {
 		t.Fatalf("recorded a drop with unknown mode: %+v, %v", got, err)
 	}
 	w.apply("sentry_mode", "false", false, start.Add(time.Hour))
+	w.apply(ratedRangeTopic, "350.5", false, start.Add(time.Hour+time.Second))
 	w.apply("state", "asleep", false, start.Add(2*time.Hour))
 	w.apply("sentry_mode", "", false, start.Add(2*time.Hour))
 	w.apply("battery_level", "66", false, start.Add(5*time.Hour))
+	w.apply(ratedRangeTopic, "330.5", false, start.Add(5*time.Hour+time.Second))
 	if got, err := w.commit(start.Add(5*time.Hour+sentryGrace), store, 1, 4); err != nil || got != nil {
 		t.Fatalf("alerted before minimum duration: %+v, %v", got, err)
 	}
+	w.apply(ratedRangeTopic, "325.9", false, start.Add(6*time.Hour))
 	alert, err := w.commit(start.Add(7*time.Hour), store, 1, 4)
-	if err != nil || alert == nil || alert.from != 70 || alert.to != 66 || alert.duration != 6*time.Hour {
+	if err != nil || alert == nil || alert.from != 70 || alert.to != 66 || alert.duration != 6*time.Hour ||
+		alert.fromRangeKM == nil || *alert.fromRangeKM != 350.5 || alert.toRangeKM == nil || *alert.toRangeKM != 330.5 {
 		t.Fatalf("wrong standby drop: %+v, %v", alert, err)
 	}
 	w.apply("battery_level", "64", false, start.Add(8*time.Hour))
+	w.apply(ratedRangeTopic, "320.5", false, start.Add(8*time.Hour+time.Second))
 	if got, err := w.commit(start.Add(8*time.Hour+sentryGrace), store, 1, 4); err != nil || got != nil {
 		t.Fatalf("repeated alert for the same standby period: %+v, %v", got, err)
 	}
@@ -118,7 +123,7 @@ func TestStandbyDrainTracksAcrossSleepAndSeparatesSentry(t *testing.T) {
 		t.Fatal(err)
 	}
 	standby, err := store.parkingDrainTotals(start, start.Add(10*time.Hour), nil, standbyBucket)
-	if err != nil || standby[1] != 6 {
+	if err != nil || standby[1] != (parkingDrainTotal{points: 6, rangePoints: 6, rangeKM: -30}) {
 		t.Fatalf("wrong standby totals: %v, %v", standby, err)
 	}
 	sentry, err := store.sentryTotals(start, start.Add(10*time.Hour), nil)

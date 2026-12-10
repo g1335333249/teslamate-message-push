@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -81,22 +82,40 @@ func sentryKey(at time.Time, carID int) []byte {
 	return key
 }
 
-func (s *usageStore) recordParkingDrain(at time.Time, carID, points int, standby bool) error {
+func (s *usageStore) recordParkingDrain(at time.Time, carID, points int, standby bool, rangeDelta *float64) error {
 	bucket := sentryBucket
 	if standby {
 		bucket = standbyBucket
 	}
+	value := []byte{byte(points)}
+	if rangeDelta != nil {
+		value = binary.BigEndian.AppendUint64(value, math.Float64bits(*rangeDelta))
+	}
 	return s.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucket).Put(sentryKey(at, carID), []byte{byte(points)})
+		return tx.Bucket(bucket).Put(sentryKey(at, carID), value)
 	})
 }
 
 func (s *usageStore) sentryTotals(start, end time.Time, selected map[int]bool) (map[int]int, error) {
-	return s.parkingDrainTotals(start, end, selected, sentryBucket)
+	totals, err := s.parkingDrainTotals(start, end, selected, sentryBucket)
+	return parkingDrainPoints(totals), err
 }
 
-func (s *usageStore) parkingDrainTotals(start, end time.Time, selected map[int]bool, bucket []byte) (map[int]int, error) {
-	out := make(map[int]int)
+type parkingDrainTotal struct {
+	points, rangePoints int
+	rangeKM             float64
+}
+
+func parkingDrainPoints(totals map[int]parkingDrainTotal) map[int]int {
+	points := make(map[int]int, len(totals))
+	for id, total := range totals {
+		points[id] = total.points
+	}
+	return points
+}
+
+func (s *usageStore) parkingDrainTotals(start, end time.Time, selected map[int]bool, bucket []byte) (map[int]parkingDrainTotal, error) {
+	out := make(map[int]parkingDrainTotal)
 	lower, upper := sentryKey(start, 0), sentryKey(end, 0)
 	until := binary.BigEndian.Uint64(upper)
 	err := s.db.View(func(tx *bolt.Tx) error {
@@ -104,7 +123,15 @@ func (s *usageStore) parkingDrainTotals(start, end time.Time, selected map[int]b
 		for key, value := cursor.Seek(lower); key != nil && binary.BigEndian.Uint64(key) < until; key, value = cursor.Next() {
 			id := int(binary.BigEndian.Uint64(key[8:]))
 			if len(selected) == 0 || selected[id] {
-				out[id] += int(value[0])
+				points := int(value[0])
+				total := out[id]
+				total.points += points
+				// Existing records contain only the first byte, the battery percentage points.
+				if len(value) == 9 {
+					total.rangePoints += points
+					total.rangeKM += math.Float64frombits(binary.BigEndian.Uint64(value[1:]))
+				}
+				out[id] = total
 			}
 		}
 		return nil

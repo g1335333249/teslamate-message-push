@@ -15,6 +15,7 @@ type tripReadings struct {
 
 type tripMetrics struct {
 	start, end             tripReadings
+	startAt, endAt         time.Time
 	averageSpeed, maxSpeed *float64
 	maxFromDB              bool
 }
@@ -35,11 +36,12 @@ func addDriveMetrics(ctx context.Context, db *sql.DB, carID int, route *tripMap,
 	}
 	var from, to sql.Null[int]
 	var startRange, endRange, average, peak sql.NullFloat64
+	var startAt, endAt time.Time
 	err := db.QueryRowContext(ctx, `
 SELECT a.battery_level, b.battery_level,
        d.start_rated_range_km, d.end_rated_range_km,
        d.distance * 3600 / NULLIF(extract(epoch FROM d.end_date - d.start_date), 0),
-       d.speed_max
+       d.speed_max, d.start_date, d.end_date
 FROM drives d
 LEFT JOIN positions a ON a.id = d.start_position_id
 LEFT JOIN positions b ON b.id = d.end_position_id
@@ -48,18 +50,21 @@ WHERE d.car_id = $1
   AND ($3::timestamp IS NULL OR d.start_date BETWEEN $3::timestamp - interval '45 seconds' AND $3::timestamp + interval '5 seconds')
   AND d.end_date > d.start_date
 ORDER BY abs(extract(epoch FROM d.end_date - $2::timestamp)), d.id DESC
-LIMIT 1`, carID, route.ended.UTC(), started).Scan(&from, &to, &startRange, &endRange, &average, &peak)
+LIMIT 1`, carID, route.ended.UTC(), started).Scan(&from, &to, &startRange, &endRange, &average, &peak, &startAt, &endAt)
 	if err == sql.ErrNoRows {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	m.startAt, m.endAt = startAt, endAt
 	if from.Valid && to.Valid && from.V >= 0 && from.V <= 100 && to.V >= 0 && to.V <= 100 {
 		m.start.battery, m.end.battery = &from.V, &to.V
 	}
 	if validTripMetric(startRange) && validTripMetric(endRange) {
 		m.start.ratedRangeKM, m.end.ratedRangeKM = &startRange.Float64, &endRange.Float64
+	} else if m.start.ratedRangeKM == nil && m.end.ratedRangeKM == nil {
+		m.start.ratedRangeKM, m.end.ratedRangeKM = rangeReading(startRange), rangeReading(endRange)
 	}
 	if validTripMetric(average) {
 		m.averageSpeed = &average.Float64
@@ -74,9 +79,16 @@ func validTripMetric(metric sql.NullFloat64) bool {
 	return metric.Valid && metric.Float64 >= 0 && !math.IsInf(metric.Float64, 0)
 }
 
-func tripMetricRows(m tripMetrics, r *tripMap, gpsDistance float64) []cardElement {
+func rangeReading(reading sql.NullFloat64) *float64 {
+	if validTripMetric(reading) {
+		return &reading.Float64
+	}
+	return nil
+}
+
+func batteryChange(from, to *int) (string, string) {
 	battery, batteryDetail := "暂无数据", ""
-	if from, to := m.start.battery, m.end.battery; from != nil && to != nil {
+	if from != nil && to != nil {
 		batteryDetail = fmt.Sprintf("%d%% → %d%%", *from, *to)
 		points := *from - *to
 		switch {
@@ -88,19 +100,36 @@ func tripMetricRows(m tripMetrics, r *tripMap, gpsDistance float64) []cardElemen
 			battery = "0%"
 		}
 	}
+	return battery, batteryDetail
+}
 
-	ratedRange, rangeDetail := "暂无数据", ""
-	if from, to := m.start.ratedRangeKM, m.end.ratedRangeKM; from != nil && to != nil {
-		ratedRange = fmt.Sprintf("%.1f → %.1f km", *from, *to)
-		switch delta := math.Round((*to-*from)*10) / 10; {
-		case delta > 0:
-			rangeDetail = fmt.Sprintf("增加 %.1f km", delta)
-		case delta < 0:
-			rangeDetail = fmt.Sprintf("减少 %.1f km", -delta)
-		default:
-			rangeDetail = "无变化"
-		}
+func ratedRangeChange(from, to *float64) (string, string) {
+	switch {
+	case from != nil && to != nil:
+		return fmt.Sprintf("%.1f → %.1f km", *from, *to), ratedRangeDelta(*to - *from)
+	case from != nil:
+		return fmt.Sprintf("%.1f km", *from), "起始读数"
+	case to != nil:
+		return fmt.Sprintf("%.1f km", *to), "结束读数"
+	default:
+		return "暂无数据", ""
 	}
+}
+
+func ratedRangeDelta(km float64) string {
+	switch delta := math.Round(km*10) / 10; {
+	case delta > 0:
+		return fmt.Sprintf("增加 %.1f km", delta)
+	case delta < 0:
+		return fmt.Sprintf("减少 %.1f km", -delta)
+	default:
+		return "无变化"
+	}
+}
+
+func tripMetricRows(m tripMetrics, r *tripMap, gpsDistance float64) []cardElement {
+	battery, batteryDetail := batteryChange(m.start.battery, m.end.battery)
+	ratedRange, rangeDetail := ratedRangeChange(m.start.ratedRangeKM, m.end.ratedRangeKM)
 	average, averageDetail := "暂无数据", ""
 	duration := r.ended.Sub(r.started)
 	if m.averageSpeed != nil {

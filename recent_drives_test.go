@@ -19,15 +19,20 @@ func TestHistoricalDriveMetricsUseReportTimezone(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Date(2026, 12, 1, 15, 45, 15, 0, time.UTC)
+	from, to := 80, 75
+	startRange, endRange := 420.0, 395.0
 	d := historicalDrive{
 		carID: 1, carName: "测试车", start: start, end: start.Add(30*time.Minute + 10*time.Second),
-		distance: sql.NullFloat64{Float64: 25, Valid: true},
-		energy:   sql.NullFloat64{Float64: 4.5, Valid: true},
+		distance:     sql.NullFloat64{Float64: 25, Valid: true},
+		energy:       sql.NullFloat64{Float64: 4.5, Valid: true},
+		startReading: tripReadings{battery: &from, ratedRangeKM: &startRange},
+		endReading:   tripReadings{battery: &to, ratedRangeKM: &endRange},
 	}
 	rows := historicalDriveMetrics(d, zone)
 	want := []string{
 		"开始时间", "2026-12-01", "23:45:15", "结束时间", "2026-12-02", "00:15:25",
 		"30 分钟 10 秒", "25.00 km", "49.7 km/h", "4.50 kWh", "180 Wh/km",
+		"下降5%", "80% → 75%", "420.0 → 395.0 km", "减少 25.0 km",
 	}
 	data, err := json.Marshal(rows)
 	if err != nil {

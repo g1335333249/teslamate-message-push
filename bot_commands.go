@@ -71,10 +71,11 @@ func parseBotCommand(p *larkim.P2MessageReceiveV1, chats map[string]bool) (botCo
 }
 
 type vehicleSnapshot struct {
-	id          int
-	name, state string
-	battery     *int
-	batteryAt   time.Time
+	id           int
+	name, state  string
+	battery      *int
+	batteryAt    time.Time
+	ratedRangeKM *float64
 }
 
 func serveBotCommands(ctx context.Context, cfg config, app *feishuImages, db *sql.DB, snapshots func() ([]vehicleSnapshot, bool)) {
@@ -191,6 +192,9 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 			battery := "电量暂无读数"
 			if car.battery != nil {
 				battery = fmt.Sprintf("电量 %d%%", *car.battery)
+			}
+			if car.ratedRangeKM != nil {
+				battery += fmt.Sprintf(" · 表显续航 %.1f km", *car.ratedRangeKM)
 			}
 			card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(displayCar(car.id, car.name) + " · " + label + " · " + battery)})
 			if !car.batteryAt.IsZero() {
