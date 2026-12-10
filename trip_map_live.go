@@ -23,19 +23,29 @@ func (m *liveTripMap) update(route tripMap) {
 	m.route, m.fix = route, route.last
 }
 
-func (m *liveTripMap) publish(pages *tripMapPages, now time.Time, token string, names [2]string, style mapStyle) error {
+func (m *liveTripMap) publish(pages *tripMapPages, now time.Time, token string, names [2]string, style mapStyle) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.pages == pages && m.token != "" {
+		token = m.token
+		for i, name := range names {
+			if name == "" || name == "暂无定位" || name == "暂无地点名称" {
+				names[i] = m.names[i]
+			}
+		}
+	}
 	// An active link can still be opened after a restart. The saved copy
 	// indicates that updates stopped if there is no longer an in-memory session.
 	if err := pages.saveSnapshot(now, token, liveBrowserTrip(m.route, m.fix, names, pages.zone, style, true)); err != nil {
-		return err
+		return "", err
 	}
 	m.pages, m.token, m.names, m.style = pages, token, names, style
 	if !m.closed {
 		pages.live.Store(token, m)
+	} else {
+		pages.live.Delete(token)
 	}
-	return nil
+	return token, nil
 }
 
 func (m *liveTripMap) snapshot() browserTrip {
@@ -63,6 +73,7 @@ func (m *liveTripMap) close(route tripMap) {
 	}
 	if err := m.pages.saveSnapshot(time.Now(), m.token, liveBrowserTrip(route, m.fix, m.names, m.pages.zone, m.style, true)); err != nil {
 		log.Printf("save final interactive route: %v", err)
+		return
 	}
 	m.pages.live.Delete(m.token)
 }
@@ -72,8 +83,8 @@ func liveBrowserTrip(route tripMap, fix *gpsFix, names [2]string, zone *time.Loc
 	if route.ended.IsZero() && route.last != nil {
 		energyRoute.ended = route.last.at
 	}
-	legs, _ := energyRoute.energyLegs(style.lowWhKM, style.highWhKM)
-	out := buildBrowserTrip(&route, legs, names, zone, style)
+	legs, _, levels := energyRoute.energyLegs(style.lowWhKM, style.highWhKM)
+	out := buildBrowserTrip(&route, legs, levels, names, zone, style)
 	switch {
 	case !closed:
 		out.State = "driving"

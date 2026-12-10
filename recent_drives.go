@@ -260,7 +260,7 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 	if d.origin != "" || d.destination != "" || first != nil {
 		placeNames = startTripPlaceLookup(ctx, style.amap, first, last, d.origin, d.destination)
 	}
-	legs, _ := d.route.energyLegs(style.lowWhKM, style.highWhKM)
+	legs, _, levels := d.route.energyLegs(style.lowWhKM, style.highWhKM)
 
 	switch {
 	case first == nil:
@@ -268,7 +268,7 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 	case app == nil:
 		elements = append(elements, cardNote("已记录起终点位置。飞书地图图片需要应用的图片上传权限。"))
 	default:
-		imageKey, attribution, err := app.uploadRoute(ctx, d.route, legs, style)
+		imageKey, attribution, err := app.uploadRoute(ctx, d.route, legs, levels, style)
 		if err != nil {
 			log.Printf("history map unavailable for drive %d: %v", d.id, err)
 			elements = append(elements, cardNote("路线图片暂时无法上传。"))
@@ -283,7 +283,7 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 			elements = append(elements, cardNote(attribution))
 			for _, leg := range legs {
 				if leg.band != energyMissing {
-					elements = append(elements, cardNote(routeEnergyLegend(style)))
+					elements = append(elements, cardNote(routeEnergyLegend))
 					break
 				}
 			}
@@ -295,7 +295,7 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 		places := "A 起点 · " + names[0] + "\nB 终点 · " + names[1]
 		elements = append([]cardElement{{Tag: "div", Text: plain(places)}}, elements...)
 	}
-	if buttons := routeMapButtons(&d.route, legs, names, style); len(buttons) > 0 {
+	if buttons := routeMapButtons(&d.route, legs, levels, names, style); len(buttons) > 0 {
 		elements = append(elements, cardElement{Tag: "action", Actions: buttons})
 	}
 	return elements

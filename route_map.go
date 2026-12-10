@@ -32,13 +32,10 @@ const (
 )
 
 var (
-	mapInk     = color.RGBA{26, 42, 55, 255}
-	mapWhite   = color.RGBA{255, 255, 255, 255}
-	mapBlue    = color.RGBA{32, 96, 174, 255}
-	mapGrid    = color.RGBA{221, 230, 235, 255}
-	bandColors = [...]color.RGBA{
-		{115, 128, 139, 255}, {17, 145, 93, 255}, {213, 133, 15, 255}, {213, 55, 64, 255},
-	}
+	mapInk   = color.RGBA{26, 42, 55, 255}
+	mapWhite = color.RGBA{255, 255, 255, 255}
+	mapBlue  = color.RGBA{32, 96, 174, 255}
+	mapGrid  = color.RGBA{221, 230, 235, 255}
 )
 
 type mapStyle struct {
@@ -108,7 +105,7 @@ func (v mapViewport) pixel(p coordinate) image.Point {
 	return image.Pt(int(math.Round(x*v.world-v.x)), int(math.Round(y*v.world-v.y)))
 }
 
-func renderRoute(ctx context.Context, route tripMap, legs []energyLeg, style mapStyle) ([]byte, string, error) {
+func renderRoute(ctx context.Context, route tripMap, legs []energyLeg, levels []energyLevel, style mapStyle) ([]byte, string, error) {
 	if route.first == nil {
 		return nil, "", nil
 	}
@@ -145,7 +142,7 @@ func renderRoute(ctx context.Context, route tripMap, legs []energyLeg, style map
 		paintLine(img, view.pixel(leg.from.point), view.pixel(leg.to.point), 7, mapWhite)
 	}
 	for _, leg := range legs {
-		paintLine(img, view.pixel(leg.from.point), view.pixel(leg.to.point), 4, bandColors[leg.band])
+		paintLine(img, view.pixel(leg.from.point), view.pixel(leg.to.point), 4, levels[leg.band].shade)
 	}
 
 	start := view.pixel(route.first.point)
@@ -184,10 +181,29 @@ func renderRoute(ctx context.Context, route tripMap, legs []energyLeg, style map
 		printMapText(img, scaleX, scaleY-5, label, mapInk)
 	}
 	var pngData bytes.Buffer
+	if len(legs) > 0 {
+		img = drawEnergyLegend(img, levels)
+	}
 	err := png.Encode(&pngData, img)
 	return pngData.Bytes(), attribution, err
 }
 
+func drawEnergyLegend(img *image.RGBA, levels []energyLevel) *image.RGBA {
+	const columns, rowHeight = 8, 24
+	labels := append(append([]energyLevel(nil), levels[1:]...), levels[0])
+	rows := (len(labels) + columns - 1) / columns
+	out := image.NewRGBA(image.Rect(0, 0, mapWidth, mapHeight+rowHeight*(rows+1)))
+	draw.Draw(out, out.Bounds(), image.NewUniform(mapWhite), image.Point{}, draw.Src)
+	draw.Draw(out, img.Bounds(), img, image.Point{}, draw.Src)
+	printMapText(out, 16, mapHeight+16, "Wh/km", mapInk)
+	for i, level := range labels {
+		x, y := 16+(i%columns)*118, mapHeight+rowHeight*(i/columns+1)
+		draw.Draw(out, image.Rect(x, y+6, x+14, y+13), image.NewUniform(level.shade), image.Point{}, draw.Src)
+		label := strings.NewReplacer("–", "-", "≤", "<=", "数据不足", "N/A").Replace(level.Label)
+		printMapText(out, x+20, y+14, label, mapInk)
+	}
+	return out
+}
 func paintMarker(img *image.RGBA, at image.Point, label string, c color.RGBA) {
 	paintDisk(img, at, 19, mapWhite)
 	paintDisk(img, at, 15, c)

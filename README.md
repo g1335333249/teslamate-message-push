@@ -71,7 +71,7 @@ docker compose logs -f teslamate-message-push
 
 行程结束卡片按起终点电量差显示耗电，例如电量从 82% 到 77% 时显示「下降5%」，并展示 TeslaMate 的额定续航读数及变化量。已连接 PostgreSQL 时优先采用匹配的已完成行程。实时数据来自 MQTT，平均时速用里程表增量除以行程时长，最高时速显示本次观测峰值。里程表数据缺失时，可用完整 GPS 轨迹估算平均时速。缺失指标会标注「暂无数据」。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
-路线按行程经过时间等分为十段。服务对 MQTT 电池功率积分，计入回收电量，再按观测到的 GPS 距离估算净能耗。绿色低于 150 Wh/km，橙色为 150 Wh/km 起且低于 220 Wh/km，红色为 220 Wh/km 或以上，灰色表示功率或里程数据不足。断线、定位间隔超过 90 秒或明显的定位跳点会在路线中留下断点。MQTT 行程数据保存在内存中，服务重启后只能记录重启以后收到的轨迹，颜色和里程均为估算值。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
+路线按行程经过时间等分为十段。服务对 MQTT 电池功率积分，计入回收电量，再按观测到的 GPS 距离估算每段净能耗。图例的上限按本次行程的峰值向上取整到 50 Wh/km，高耗能区间用逐步加深的颜色区分。例如峰值 418 Wh/km 时图例到 450，峰值 250 Wh/km 时图例到 250。灰色表示功率或里程数据不足。断线、定位间隔超过 90 秒或明显的定位跳点会在路线中留下断点。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
 地图按整条轨迹的范围取景，短行程自动放大，比例尺随取景范围调整。要显示国内道路底图并解析地点，可以在高德开放平台申请 **Web 服务 API** Key，在 `.env` 设置 `AMAP_WEB_API_KEY` 后执行 `./update.sh`。服务将 GPS 坐标在本地转换为高德坐标，只向高德请求底图中心和需要解析的起终点，能耗分色轨迹在本机绘制。可用 `--test-trip-card` 预览当前底图配置。[高德静态地图](https://lbs.amap.com/api/webservice/guide/api/staticmaps/) · [高德逆地理编码](https://lbs.amap.com/api/webservice/guide/api/georegeo/)
 
@@ -79,7 +79,9 @@ docker compose logs -f teslamate-message-push
 
 ### 打开交互地图
 
-自动推送和「最近行程」可附上「打开交互地图」按钮。网页支持拖动和缩放，保留实际 GPS 轨迹、起终点和能耗分色。行程开始通知发出后，用同一个链接可查看起点、已行驶路线和最新位置，页面约每 2 秒读取一次 TeslaMate 已上报的定位。页面会标出最近上报时间，定位间断处留空。行程结束后，开始卡片里的链接也会显示最终路线。
+自动推送和「最近行程」可附上「打开交互地图」按钮。网页支持拖动和缩放，保留实际 GPS 轨迹、起终点和能耗分色。开始卡片和结束卡片使用同一个链接。行驶时页面约每 2 秒读取一次 TeslaMate 已上报的定位，显示起点、已驶路线和最新位置。停车后，同一个链接显示本次已记录的完整路线与终点。
+
+配置 `TESLAMATE_DATABASE_URL` 后，旧链接或服务重启导致追踪中断的链接，可在找到唯一匹配的 TeslaMate 行程时从数据库补齐轨迹。缺少车辆 ID 的旧链接只在单车数据库中尝试补齐，并核对开始时间和起点。
 
 如果自定义了 `EVENTS`，请包含 `drive_start` 以接收行程开始卡片。
 
@@ -193,7 +195,7 @@ Compose 的容器健康检查探测 `/healthz`，可通过 Docker 容器状态�
 | `AMAP_JS_SECURITY_CODE` | 与 `AMAP_JS_API_KEY` 配套的安全密钥，由服务端使用。 |
 | `TRIP_MAP_PUBLIC_URL` | 可选，飞书使用者可访问的交互地图服务基址，例如 `https://maps.example.com`。 |
 | `TRIP_MAP_TILE_MAX_ZOOM` | XYZ 瓦片原生缩放级别上限，默认 `19`。短行程可在原生底图上继续放大。 |
-| `TRIP_ENERGY_LOW_WH_KM`、`TRIP_ENERGY_HIGH_WH_KM` | 绿色和红色的分界值，默认分别为 `150`、`220` Wh/km。 |
+| `TRIP_ENERGY_LOW_WH_KM`、`TRIP_ENERGY_HIGH_WH_KM` | 低、中、高能耗的基准分界值，默认分别为 `150`、`220` Wh/km。图例按行程峰值自动增加细分档位。 |
 | `TESLAMATE_DATABASE_URL` | TeslaMate PostgreSQL 只读连接串。配置后启用日报、周报和月报。 |
 | `REPORT_TIMEZONE` | 用车报告和 Compose 容器应用日志的时区，默认 `Asia/Shanghai`。 |
 | `SENTRY_DRAIN_PERCENT` | 哨兵开启期间停车掉电的通知阈值，默认 2%。 |

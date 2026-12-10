@@ -13,19 +13,25 @@ function pin(kind, text) {
   return element;
 }
 
-function addLegend(bands) {
+function energyLevels(route) {
+  if (route.levels?.length) return route.levels;
+  const bands = route.bands || [150, 220];
+  const labels = ['数据不足', '低 < ' + bands[0], '中 ' + bands[0] + '–' + bands[1], '高 ≥ ' + bands[1]];
+  return labels.map((label, i) => ({ label, color: colors[i] }));
+}
+
+function showLegend(levels) {
+  legend.replaceChildren();
   const title = document.createElement('span');
   title.className = 'rate-title';
   title.textContent = '平均能耗 · Wh/km';
   legend.append(title);
 
-  const labels = ['数据不足', '低 < ' + bands[0],
-    '中 ' + bands[0] + '–' + bands[1], '高 ≥ ' + bands[1]];
-  for (const band of [1, 2, 3, 0]) {
+  for (const level of [...levels.slice(1), levels[0]]) {
     const item = document.createElement('span');
     const swatch = document.createElement('i');
-    swatch.style.backgroundColor = colors[band];
-    item.append(swatch, labels[band]);
+    swatch.style.backgroundColor = level.color;
+    item.append(swatch, level.label);
     legend.append(item);
   }
 }
@@ -57,9 +63,10 @@ function showStops(route) {
 }
 
 function routeLayers(route, position) {
+  const levels = energyLevels(route);
   const paths = (route.segments || []).map((segment) => ({
     points: segment.points.map(position),
-    color: colors[segment.band] || colors[0]
+    color: levels[segment.band]?.color || colors[0]
   }));
   const points = (waypoint) => waypoint ? position(waypoint.point) : null;
   const start = points(route.from);
@@ -195,6 +202,7 @@ async function createAMap(view) {
 
 async function readView(provider) {
   const response = await fetch(provider === 'amap' ? './data.json?map=amap' : './data.json', {
+    cache: 'no-store',
     signal: AbortSignal.timeout(6000)
   });
   if (response.status === 404) return null;
@@ -207,6 +215,7 @@ let provider;
 let live = true;
 let follow = true;
 let previousShape = '';
+let previousLegend = '';
 
 for (const action of ['pointerdown', 'wheel', 'keydown']) {
   container.addEventListener(action, () => { follow = false; });
@@ -256,15 +265,21 @@ async function refresh() {
     const route = view.route;
     live = route.state === 'driving';
     showStops(route);
-    const shape = JSON.stringify([route.from.point, route.to?.point, route.current?.point, route.segments]);
+    const levels = energyLevels(route);
+    const legendKey = JSON.stringify(levels);
+    const shape = JSON.stringify([route.from.point, route.to?.point, route.current?.point, route.segments, legendKey]);
     if (shape !== previousShape) {
       renderer.draw(route);
       if (follow) renderer.fit();
       previousShape = shape;
     }
-    if (route.segments?.length && legend.hidden) {
-      addLegend(route.bands);
+    if (!route.segments?.length) {
+      legend.hidden = true;
+      previousLegend = '';
+    } else if (legendKey !== previousLegend) {
+      showLegend(levels);
       legend.hidden = false;
+      previousLegend = legendKey;
     }
     if (status.textContent === '定位刷新暂时失败，正在重试…') setStatus('');
   } catch {

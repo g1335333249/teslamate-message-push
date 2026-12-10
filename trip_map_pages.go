@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -49,6 +50,9 @@ type tripMapPages struct {
 	store                    *usageStore
 	live                     sync.Map
 	amap                     *browserAMap
+	historyDB                *sql.DB
+	carIDs                   map[int]bool
+	style                    mapStyle
 }
 
 type browserWaypoint struct {
@@ -72,9 +76,11 @@ type browserTrip struct {
 	Ended    string           `json:"ended,omitempty"`
 	Segments []browserSegment `json:"segments"`
 	Bands    [2]float64       `json:"bands"`
+	Levels   []energyLevel    `json:"levels,omitempty"`
+	Source   *tripMapSource   `json:"source,omitempty"`
 }
 
-func (p *tripMapPages) button(route *tripMap, legs []energyLeg, names [2]string, style mapStyle) (cardElement, bool) {
+func (p *tripMapPages) button(route *tripMap, legs []energyLeg, levels []energyLevel, names [2]string, style mapStyle) (cardElement, bool) {
 	if p == nil || route == nil || p.store == nil || (route.first == nil && route.live == nil) {
 		return cardElement{}, false
 	}
@@ -82,9 +88,9 @@ func (p *tripMapPages) button(route *tripMap, legs []energyLeg, names [2]string,
 	token := fmt.Sprintf("%016x-%s", now.Add(routeLinkTTL).Unix(), rand.Text())
 	var err error
 	if route.live != nil {
-		err = route.live.publish(p, now, token, names, style)
+		token, err = route.live.publish(p, now, token, names, style)
 	} else {
-		err = p.saveSnapshot(now, token, buildBrowserTrip(route, legs, names, p.zone, style))
+		err = p.saveSnapshot(now, token, buildBrowserTrip(route, legs, levels, names, p.zone, style))
 	}
 	if err != nil {
 		log.Printf("save interactive map: %v", err)
@@ -106,8 +112,8 @@ func browserPoint(p coordinate) [2]float64 {
 	return [2]float64{math.Round(p.lat*1e6) / 1e6, math.Round(p.lon*1e6) / 1e6}
 }
 
-func buildBrowserTrip(route *tripMap, legs []energyLeg, names [2]string, zone *time.Location, style mapStyle) browserTrip {
-	out := browserTrip{Bands: [2]float64{style.lowWhKM, style.highWhKM}}
+func buildBrowserTrip(route *tripMap, legs []energyLeg, levels []energyLevel, names [2]string, zone *time.Location, style mapStyle) browserTrip {
+	out := browserTrip{Bands: [2]float64{style.lowWhKM, style.highWhKM}, Levels: levels}
 	if route.first != nil {
 		out.From = &browserWaypoint{browserPoint(route.first.point), names[0]}
 	}
@@ -116,6 +122,9 @@ func buildBrowserTrip(route *tripMap, legs []energyLeg, names [2]string, zone *t
 	}
 	if !route.started.IsZero() {
 		out.Started = route.started.In(zone).Format("2006-01-02 15:04")
+		if route.carID != 0 && !route.partial {
+			out.Source = &tripMapSource{CarID: route.carID, Started: route.started}
+		}
 	}
 	if !route.ended.IsZero() {
 		out.Ended = route.ended.In(zone).Format("2006-01-02 15:04")
@@ -248,10 +257,21 @@ func (p *tripMapPages) serveData(w http.ResponseWriter, r *http.Request) {
 	var route browserTrip
 	if live {
 		route = entry.(*liveTripMap).snapshot()
-	} else if err := json.Unmarshal(data, &route); err != nil {
-		http.Error(w, "路线暂时无法读取", http.StatusServiceUnavailable)
-		return
+	} else {
+		if err := json.Unmarshal(data, &route); err != nil {
+			http.Error(w, "路线暂时无法读取", http.StatusServiceUnavailable)
+			return
+		}
+		if restored, ok := p.restoreStoredTrip(r.Context(), route); ok {
+			route = restored
+			if route.State == "ended" {
+				if err := p.saveSnapshot(time.Now(), r.PathValue("token"), route); err != nil {
+					log.Printf("save restored interactive route: %v", err)
+				}
+			}
+		}
 	}
+	route.Source = nil
 	var amapScript, amapStatus string
 	if route.From != nil {
 		point := coordinate{lat: route.From.Point[0], lon: route.From.Point[1]}

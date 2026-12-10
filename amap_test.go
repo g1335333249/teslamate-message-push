@@ -57,7 +57,7 @@ func TestShortTripsFitViewportAndClampedTileZoom(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	style := mapStyle{tileURL: server.URL + "/{z}/{x}/{y}", attribution: "Test roads", tileMaxZoom: 19}
-	if _, source, err := renderRoute(t.Context(), short, nil, style); err != nil || source != style.attribution || high.Load() == 0 || legacy.Load() == 0 {
+	if _, source, err := renderRoute(t.Context(), short, nil, nil, style); err != nil || source != style.attribution || high.Load() == 0 || legacy.Load() == 0 {
 		t.Fatalf("legacy tile source failed: %q, error %v, requests %d/%d", source, err, high.Load(), legacy.Load())
 	}
 }

@@ -90,7 +90,7 @@ func TestInteractiveTripCardAndPersistentMap(t *testing.T) {
 		}
 	}
 	_, raw := read(button.URL+"data.json", http.StatusOK)
-	for _, want := range []string{`"name":"家"`, `"name":"公司"`, `"band":3`, `"band":1`, osmTiles} {
+	for _, want := range []string{`"name":"家"`, `"name":"公司"`, `"label":"250–300"`, `"label":"100–150"`, osmTiles} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("map data missing %q: %s", want, raw)
 		}
@@ -110,7 +110,7 @@ func TestSavedTripUsesBasemapFromCurrentConfiguration(t *testing.T) {
 	origin := gpsFix{coordinate{31.22, 121.47}, now.Add(-time.Minute)}
 	end := gpsFix{coordinate{31.221, 121.472}, now}
 	route := &tripMap{started: origin.at, ended: end.at, first: &origin, last: &end}
-	link, ok := pages.button(route, nil, [2]string{"起点地址", "终点地址"}, mapStyle{})
+	link, ok := pages.button(route, nil, nil, [2]string{"起点地址", "终点地址"}, mapStyle{})
 	if !ok {
 		t.Fatal("failed to save a route before enabling AMap")
 	}
@@ -192,7 +192,7 @@ func TestInteractiveMapLinkExpiryAndTileValidation(t *testing.T) {
 
 	style := mapStyle{pages: pages, lowWhKM: 150, highWhKM: 220}
 	route := sampleTripEvent(time.Now(), style).route
-	link, ok := pages.button(route, nil, [2]string{}, style)
+	link, ok := pages.button(route, nil, nil, [2]string{}, style)
 	if !ok {
 		t.Fatal("test map was not created")
 	}
@@ -294,7 +294,21 @@ func TestTripStartLinkTracksOnlyItsTripAndKeepsFinalRoute(t *testing.T) {
 	}
 	tracker.apply(1, "state", "online", false, at.Add(142*time.Second))
 	locate(1, 143, 121.475)
-	tracker.cars[1].notices(at.Add(142*time.Second + driveGrace))
+	ended := tracker.cars[1].notices(at.Add(142*time.Second + driveGrace))
+	if len(ended) != 1 || ended[0].kind != driveEnd {
+		t.Fatalf("missing completed trip event: %+v", ended)
+	}
+	if err := newFeishu(hook.URL, "").sendEvent(t.Context(), ended[0], style); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case endLink := <-links:
+		if endLink != link {
+			t.Fatalf("start and end cards point to different maps")
+		}
+	default:
+		t.Fatal("missing interactive map in the end card")
+	}
 	tracker.apply(1, "state", "driving", false, at.Add(160*time.Second))
 	locate(1, 175, 121.476)
 	final := read()
@@ -332,7 +346,7 @@ func TestAMapInteractiveCoordinatesAndScopedProxy(t *testing.T) {
 	link, ok := pages.button(&tripMap{live: &liveTripMap{
 		route: tripMap{started: origin.at, first: &origin, last: &latest, legs: []tripLeg{{from: origin, to: latest}}},
 		fix:   &latest,
-	}}, nil, [2]string{}, style)
+	}}, nil, nil, [2]string{}, style)
 	if !ok {
 		t.Fatal("no live map link")
 	}

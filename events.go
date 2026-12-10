@@ -151,7 +151,7 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			car.parking.updateState(previous, value, retained, now, t.parkingDelay)
 		}
 		if t.trackTrips && value == "driving" && car.active == nil {
-			car.active = &trip{started: now, partial: retained || previous == ""}
+			car.active = &trip{carID: carID, started: now, partial: retained || previous == ""}
 			if !car.active.partial {
 				car.active.metrics.start = tripReadings{car.battery, car.ratedRangeKM, car.odometerKM}
 				if now.Sub(car.lastSpeedAt) <= driveGrace {

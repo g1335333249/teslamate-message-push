@@ -47,6 +47,7 @@ type tripLeg struct {
 }
 
 type trip struct {
+	carID                  int
 	started, ended         time.Time
 	partial                bool
 	first, last            *gpsFix
@@ -117,6 +118,7 @@ func (t *trip) finish(notice event, now time.Time) {
 }
 
 type tripMap struct {
+	carID          int
 	started, ended time.Time
 	first, last    *gpsFix
 	legs           []tripLeg
@@ -127,7 +129,7 @@ type tripMap struct {
 
 func (t *trip) mapSnapshot() tripMap {
 	return tripMap{
-		started: t.started, ended: t.ended, first: t.first, last: t.last,
+		carID: t.carID, started: t.started, ended: t.ended, first: t.first, last: t.last,
 		legs: t.legs, partial: t.partial, gaps: t.gaps,
 	}
 }
@@ -151,6 +153,7 @@ func (t *trip) notices(now time.Time) (out []event) {
 		notice.route = &snapshot
 		if t.live != nil {
 			t.live.close(snapshot)
+			snapshot.live = t.live
 		}
 		out = append(out, notice)
 		t.endNotice = nil
@@ -167,19 +170,14 @@ func minTime(a, b time.Time) time.Time {
 
 type energyBand uint8
 
-const (
-	energyMissing energyBand = iota
-	energyLow
-	energyMedium
-	energyHigh
-)
+const energyMissing energyBand = 0
 
 type energyLeg struct {
 	tripLeg
 	band energyBand
 }
 
-func (t tripMap) energyLegs(low, high float64) ([]energyLeg, float64) {
+func (t tripMap) energyLegs(low, high float64) ([]energyLeg, float64, []energyLevel) {
 	const windows = 10
 	type interval struct {
 		knownKM, wh, measured, seconds float64
@@ -212,25 +210,37 @@ func (t tripMap) energyLegs(low, high float64) ([]energyLeg, float64) {
 			from = to
 		}
 	}
+	const minCoverage = 0.6
+	var rates [windows]float64
+	for i, w := range sums {
+		rates[i] = math.NaN()
+		if w.measured >= w.seconds*minCoverage && w.knownKM >= 0.02 {
+			rates[i] = math.Round(w.wh/w.knownKM*10) / 10
+		}
+	}
+	peak := math.Inf(-1)
+	for _, s := range sections {
+		rate := rates[s.window]
+		if !math.IsNaN(rate) && s.measuredSeconds >= s.to.at.Sub(s.from.at).Seconds()*minCoverage {
+			peak = max(peak, rate)
+		}
+	}
+	levels := tripEnergyScale(peak, low, high)
 	out := make([]energyLeg, 0, len(sections))
 	for _, s := range sections {
 		band := energyMissing
-		w := sums[s.window]
-		const minCoverage = 0.6
-		if s.measuredSeconds >= s.to.at.Sub(s.from.at).Seconds()*minCoverage && w.measured >= w.seconds*minCoverage && w.knownKM >= 0.02 {
-			rate := w.wh / w.knownKM
-			switch {
-			case rate >= high:
-				band = energyHigh
-			case rate >= low:
-				band = energyMedium
-			default:
-				band = energyLow
+		rate := rates[s.window]
+		if !math.IsNaN(rate) && s.measuredSeconds >= s.to.at.Sub(s.from.at).Seconds()*minCoverage {
+			for i := len(levels) - 1; i >= 1; i-- {
+				if i == 1 || rate >= levels[i].lower {
+					band = energyBand(i)
+					break
+				}
 			}
 		}
 		out = append(out, energyLeg{s.tripLeg, band})
 	}
-	return out, distance
+	return out, distance, levels
 }
 
 func (leg tripLeg) fixAt(at time.Time) gpsFix {

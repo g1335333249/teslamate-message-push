@@ -52,18 +52,18 @@ func TestTripCapture(t *testing.T) {
 func TestTripBandBoundaries(t *testing.T) {
 	style := mapStyle{lowWhKM: 150, highWhKM: 220}
 	route := sampleTripEvent(time.Unix(1000, 0), style).route
-	legs, distance := route.energyLegs(style.lowWhKM, style.highWhKM)
-	var bands []energyBand
+	legs, distance, levels := route.energyLegs(style.lowWhKM, style.highWhKM)
+	var bands []string
 	for _, leg := range legs {
-		bands = append(bands, leg.band)
+		bands = append(bands, levels[leg.band].Label)
 	}
-	want := []energyBand{energyHigh, energyHigh, energyHigh, energyLow, energyLow, energyLow, energyLow, energyLow, energyLow, energyLow}
+	want := []string{"250–300", "250–300", "250–300", "100–150", "100–150", "100–150", "100–150", "100–150", "100–150", "100–150"}
 	if !slices.Equal(bands, want) || distance <= 0 {
 		t.Fatalf("bands %v, want %v, distance %g", bands, want, distance)
 	}
 
 	route.legs[0].measuredSeconds = 0
-	legs, _ = route.energyLegs(style.lowWhKM, style.highWhKM)
+	legs, _, _ = route.energyLegs(style.lowWhKM, style.highWhKM)
 	if legs[0].band != energyMissing {
 		t.Fatalf("unmeasured route should be gray, got %v", legs[0].band)
 	}
@@ -71,9 +71,30 @@ func TestTripBandBoundaries(t *testing.T) {
 	from := gpsFix{coordinate{0, 179.9}, route.started}
 	to := gpsFix{coordinate{0, -179.9}, route.started.Add(90 * time.Second)}
 	route.legs = []tripLeg{{from, to, 20, 4000, 90}}
-	legs, _ = route.energyLegs(style.lowWhKM, style.highWhKM)
+	legs, _, _ = route.energyLegs(style.lowWhKM, style.highWhKM)
 	if len(legs) != 2 || !legs[0].to.at.Equal(route.started.Add(time.Minute)) || legs[0].to.point.lon > -179.9 {
 		t.Fatalf("should split across time boundary and use short wrap around antimeridian: %+v", legs)
+	}
+}
+
+func TestTripEnergyScaleTracksPeak(t *testing.T) {
+	route := sampleTripEvent(time.Unix(1000, 0), mapStyle{lowWhKM: 150, highWhKM: 220}).route
+	for _, peak := range []struct {
+		rate float64
+		band string
+	}{{250, "220–250"}, {418, "400–450"}, {470, "450–500"}} {
+		route.legs[0].wh = route.legs[0].km * peak.rate
+		for i := range route.legs[1:] {
+			leg := &route.legs[i+1]
+			leg.wh = leg.km * 100
+		}
+		legs, _, levels := route.energyLegs(150, 220)
+		if got := levels[len(levels)-1].Label; got != peak.band || levels[legs[0].band].Label != peak.band {
+			t.Fatalf("for peak %g, got %s and route band %s", peak.rate, got, levels[legs[0].band].Label)
+		}
+	}
+	if low, high := energyShade(250, 150, 220), energyShade(400, 150, 220); high.R >= low.R || high.G >= low.G {
+		t.Fatalf("higher bands should use darker colors: %v and %v", low, high)
 	}
 }
 
@@ -102,17 +123,17 @@ func TestFeishuTripMapUpload(t *testing.T) {
 			}
 			defer file.Close()
 			img, err := png.Decode(file)
-			if err != nil || img.Bounds().Dx() != mapWidth || img.Bounds().Dy() != mapHeight {
+			if err != nil || img.Bounds().Dx() != mapWidth || img.Bounds().Dy() < mapHeight {
 				t.Errorf("invalid route PNG: %v", err)
 			}
 			if images == 2 && err == nil {
 				seen := make(map[color.RGBA]bool)
-				for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
+				for y := 0; y < mapHeight; y++ {
 					for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
 						seen[color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)] = true
 					}
 				}
-				if !seen[bandColors[energyHigh]] || !seen[bandColors[energyLow]] {
+				if !seen[energyShade(250, 150, 220)] || !seen[energyShade(100, 150, 220)] || img.Bounds().Dy() <= mapHeight {
 					t.Error("rendered route should have red and green pixels")
 				}
 			}
@@ -161,8 +182,8 @@ func TestConfiguredMapTiles(t *testing.T) {
 	defer server.Close()
 	style := mapStyle{tileURL: server.URL + "/{z}/{x}/{y}.png", attribution: "Test Map", lowWhKM: 150, highWhKM: 220}
 	route := sampleTripEvent(time.Now(), style).route
-	legs, _ := route.energyLegs(style.lowWhKM, style.highWhKM)
-	if _, attribution, err := renderRoute(t.Context(), *route, legs, style); err != nil || attribution != style.attribution {
+	legs, _, levels := route.energyLegs(style.lowWhKM, style.highWhKM)
+	if _, attribution, err := renderRoute(t.Context(), *route, legs, levels, style); err != nil || attribution != style.attribution {
 		t.Fatalf("expected rendered tiles: attribution=%q, err=%v", attribution, err)
 	}
 }

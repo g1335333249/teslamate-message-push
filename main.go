@@ -142,6 +142,11 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		}
 		health.observe(healthDB, false, time.Now())
 	}
+	if cfg.mapStyle.pages != nil {
+		cfg.mapStyle.pages.historyDB = db
+		cfg.mapStyle.pages.carIDs = cfg.carIDs
+		cfg.mapStyle.pages.style = cfg.mapStyle
+	}
 	if cfg.healthListen != "" {
 		server, err := startHealthServer(cfg.healthListen, health, cfg.mapStyle.pages)
 		if err != nil {

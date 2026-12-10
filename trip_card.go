@@ -36,7 +36,7 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 	} else if end.IsZero() {
 		end = item.occurredAt
 	}
-	legs, distance := route.energyLegs(style.lowWhKM, style.highWhKM)
+	legs, distance, levels := route.energyLegs(style.lowWhKM, style.highWhKM)
 	if item.kind == driveEnd && !route.ended.IsZero() {
 		card.Header.Template = "green"
 		details += fmt.Sprintf("\n记录时长：%s", route.ended.Sub(route.started).Round(time.Second))
@@ -80,7 +80,7 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 		note = "地图图片需要配置飞书应用的图片上传权限"
 	default:
 		var err error
-		imageKey, note, err = f.images.uploadRoute(ctx, *route, legs, style)
+		imageKey, note, err = f.images.uploadRoute(ctx, *route, legs, levels, style)
 		if err != nil {
 			if requireImage {
 				return err
@@ -108,20 +108,20 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 		}
 		card.Elements = append(card.Elements, cardElement{Tag: "img", Image: imageKey, Alt: plain(alt), Mode: "fit_horizontal", Preview: true})
 		if item.kind == driveEnd && len(legs) != 0 {
-			card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(routeEnergyLegend(style))})
+			card.Elements = append(card.Elements, cardNote(routeEnergyLegend))
 		}
 	}
 	if note != "" {
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(note)})
 	}
-	if buttons := routeMapButtons(route, legs, names, style); len(buttons) > 0 {
+	if buttons := routeMapButtons(route, legs, levels, names, style); len(buttons) > 0 {
 		card.Elements = append(card.Elements, cardElement{Tag: "action", Actions: buttons})
 	}
 	return f.sendCard(ctx, card)
 }
 
-func (f *feishuImages) uploadRoute(ctx context.Context, route tripMap, legs []energyLeg, style mapStyle) (key, attribution string, err error) {
-	image, attribution, err := renderRoute(ctx, route, legs, style)
+func (f *feishuImages) uploadRoute(ctx context.Context, route tripMap, legs []energyLeg, levels []energyLevel, style mapStyle) (key, attribution string, err error) {
+	image, attribution, err := renderRoute(ctx, route, legs, levels, style)
 	if err != nil {
 		return "", "", err
 	}
@@ -141,14 +141,11 @@ func (f *feishuImages) uploadRoute(ctx context.Context, route tripMap, legs []en
 	return key, attribution, nil
 }
 
-func routeEnergyLegend(style mapStyle) string {
-	return fmt.Sprintf("A 起点  ·  B 终点\n🟢 低 < %g  ·  🟠 中 %g–%g  ·  🔴 高 ≥ %g Wh/km  ·  灰色 数据不足",
-		style.lowWhKM, style.lowWhKM, style.highWhKM, style.highWhKM)
-}
+const routeEnergyLegend = "A 起点 · B 终点 · 灰色表示能耗数据不足"
 
-func routeMapButtons(route *tripMap, legs []energyLeg, names [2]string, style mapStyle) []cardElement {
+func routeMapButtons(route *tripMap, legs []energyLeg, levels []energyLevel, names [2]string, style mapStyle) []cardElement {
 	var buttons []cardElement
-	if link, ok := style.pages.button(route, legs, names, style); ok {
+	if link, ok := style.pages.button(route, legs, levels, names, style); ok {
 		buttons = append(buttons, link)
 	}
 	first, last := route.first, route.last
