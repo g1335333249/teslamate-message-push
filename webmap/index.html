@@ -22,6 +22,18 @@
       <div id="live-stop" class="stop" hidden><span class="pin pin-live" aria-hidden="true">●</span><span>最新位置</span></div>
       <div id="end-stop" class="stop" hidden><span class="pin pin-end" aria-hidden="true">B</span><span id="end-place"></span></div>
     </div>
+    <section id="navigation" class="navigation" aria-label="车机导航" hidden>
+      <div class="navigation-heading">
+        <span class="pin pin-destination" aria-hidden="true">D</span>
+        <div><span class="navigation-label">导航目的地</span><strong id="navigation-name"></strong></div>
+      </div>
+      <dl class="navigation-metrics">
+        <div><dt>剩余距离</dt><dd id="navigation-distance"></dd></div>
+        <div><dt>预计剩余时间</dt><dd id="navigation-time"></dd></div>
+        <div><dt>预计到达电量</dt><dd id="navigation-battery"></dd></div>
+      </dl>
+      <p id="navigation-status" class="navigation-status"></p>
+    </section>
   </header>
   <main class="map-area">
     <div id="map" aria-label="实际行驶路线地图"></div>

@@ -49,6 +49,7 @@ type tripMapPages struct {
 	zone                     *time.Location
 	store                    *usageStore
 	live                     sync.Map
+	active                   sync.Map
 	amap                     *browserAMap
 	historyDB                *sql.DB
 	carIDs                   map[int]bool
@@ -66,18 +67,20 @@ type browserSegment struct {
 }
 
 type browserTrip struct {
-	From     *browserWaypoint `json:"from,omitempty"`
-	To       *browserWaypoint `json:"to,omitempty"`
-	Current  *browserWaypoint `json:"current,omitempty"`
-	State    string           `json:"state,omitempty"`
-	Updated  string           `json:"updated,omitempty"`
-	FixAt    *time.Time       `json:"fixAt,omitempty"`
-	Started  string           `json:"started,omitempty"`
-	Ended    string           `json:"ended,omitempty"`
-	Segments []browserSegment `json:"segments"`
-	Bands    [2]float64       `json:"bands"`
-	Levels   []energyLevel    `json:"levels,omitempty"`
-	Source   *tripMapSource   `json:"source,omitempty"`
+	From       *browserWaypoint   `json:"from,omitempty"`
+	To         *browserWaypoint   `json:"to,omitempty"`
+	Current    *browserWaypoint   `json:"current,omitempty"`
+	State      string             `json:"state,omitempty"`
+	Updated    string             `json:"updated,omitempty"`
+	FixAt      *time.Time         `json:"fixAt,omitempty"`
+	Speed      *float64           `json:"speedKmh,omitempty"`
+	Navigation *browserNavigation `json:"navigation,omitempty"`
+	Started    string             `json:"started,omitempty"`
+	Ended      string             `json:"ended,omitempty"`
+	Segments   []browserSegment   `json:"segments"`
+	Bands      [2]float64         `json:"bands"`
+	Levels     []energyLevel      `json:"levels,omitempty"`
+	Source     *tripMapSource     `json:"source,omitempty"`
 }
 
 func (p *tripMapPages) button(route *tripMap, legs []energyLeg, levels []energyLevel, names [2]string, style mapStyle) (cardElement, bool) {
@@ -256,7 +259,7 @@ func (p *tripMapPages) serveData(w http.ResponseWriter, r *http.Request) {
 	}
 	var route browserTrip
 	if live {
-		route = entry.(*liveTripMap).snapshot()
+		route = entry.(*liveTripMap).snapshot(r.Context(), time.Now())
 	} else {
 		if err := json.Unmarshal(data, &route); err != nil {
 			http.Error(w, "路线暂时无法读取", http.StatusServiceUnavailable)
@@ -264,7 +267,13 @@ func (p *tripMapPages) serveData(w http.ResponseWriter, r *http.Request) {
 		}
 		if restored, ok := p.restoreStoredTrip(r.Context(), route); ok {
 			route = restored
-			if route.State == "ended" {
+			if route.State == "driving" && route.Source != nil && route.Current != nil && route.FixAt != nil {
+				if entry, ok := p.active.Load(route.Source.CarID); ok {
+					point := route.Current.Point
+					fix := gpsFix{point: coordinate{lat: point[0], lon: point[1]}, at: *route.FixAt}
+					entry.(*liveTripMap).addTelemetry(r.Context(), &route, &fix, p.style.amap, time.Now())
+				}
+			} else if route.State == "ended" {
 				if err := p.saveSnapshot(time.Now(), r.PathValue("token"), route); err != nil {
 					log.Printf("save restored interactive route: %v", err)
 				}

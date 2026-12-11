@@ -93,4 +93,12 @@ func (t *browserTrip) toGCJ02() {
 			t.Segments[i].Points[j] = project(point)
 		}
 	}
+	if t.Navigation != nil {
+		if destination := t.Navigation.Destination; destination != nil {
+			destination.Point = project(destination.Point)
+		}
+		for i, point := range t.Navigation.Path {
+			t.Navigation.Path[i] = project(point)
+		}
+	}
 }

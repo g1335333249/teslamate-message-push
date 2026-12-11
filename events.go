@@ -35,7 +35,6 @@ const ratedRangeTopic = "rated_battery_range_km"
 
 var vehicleTopics = []string{"display_name", "state", "battery_level", ratedRangeTopic, "update_available"}
 var tripTopics = []string{"location", "power"}
-var tripMetricsTopics = []string{"odometer", "speed"}
 
 type event struct {
 	kind         string
@@ -74,6 +73,7 @@ type vehicle struct {
 	lastPowerAt     time.Time
 	lastSpeed       *float64
 	lastSpeedAt     time.Time
+	navigation      *activeNavigation
 	ratedRangeKM    *float64
 	odometerKM      *float64
 	active          *trip
@@ -86,6 +86,7 @@ type vehicle struct {
 
 type tracker struct {
 	cars         map[int]*vehicle
+	mapPages     *tripMapPages
 	threshold    int
 	trackTrips   bool
 	trackLive    bool
@@ -143,6 +144,9 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		if value == "offline" && (previous == "driving" || previous == "charging") {
 			if car.active != nil {
 				car.active.breakTrace()
+				if car.active.live != nil {
+					car.active.live.setSpeed(nil)
+				}
 			}
 			return events
 		}
@@ -151,11 +155,13 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			car.parking.updateState(previous, value, retained, now, t.parkingDelay)
 		}
 		if t.trackTrips && value == "driving" && car.active == nil {
+			var startSpeed *float64
 			car.active = &trip{carID: carID, started: now, partial: retained || previous == ""}
 			if !car.active.partial {
 				car.active.metrics.start = tripReadings{car.battery, car.ratedRangeKM, car.odometerKM}
 				if now.Sub(car.lastSpeedAt) <= driveGrace {
 					car.active.metrics.maxSpeed = car.lastSpeed
+					startSpeed = car.lastSpeed
 				}
 			}
 			car.lastSpeed, car.lastSpeedAt = nil, time.Time{}
@@ -165,12 +171,19 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			if !car.active.partial && now.Sub(car.lastPowerAt) <= driveGrace {
 				car.active.power(car.lastPower, t.powerScale, now)
 			}
-			if t.trackLive && !car.active.partial {
-				car.active.live = &liveTripMap{route: car.active.mapSnapshot()}
+			if t.trackLive {
+				car.active.live = &liveTripMap{route: car.active.mapSnapshot(), speed: startSpeed}
+				car.active.live.setNavigation(car.navigation)
+				if t.mapPages != nil {
+					t.mapPages.active.Store(carID, car.active.live)
+				}
 			}
 		}
 		if retained && value != "driving" {
 			if car.active != nil && car.active.live != nil {
+				if t.mapPages != nil {
+					t.mapPages.active.CompareAndDelete(carID, car.active.live)
+				}
 				car.active.live.close(car.active.mapSnapshot())
 			}
 			car.active = nil
@@ -186,6 +199,9 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		}
 		switch previous {
 		case "driving":
+			if car.active != nil && car.active.live != nil && t.mapPages != nil {
+				t.mapPages.active.CompareAndDelete(carID, car.active.live)
+			}
 			if car.active == nil {
 				add(driveEnd)
 			} else {
@@ -250,11 +266,19 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			break
 		}
 		speed := nonnegativeReading(value)
+		if car.active != nil && car.active.live != nil {
+			car.active.live.setSpeed(speed)
+		}
 		if car.active == nil && car.finishing == nil {
 			car.lastSpeed, car.lastSpeedAt = speed, now
 		} else if car.active != nil && speed != nil &&
 			(car.active.metrics.maxSpeed == nil || *speed > *car.active.metrics.maxSpeed) {
 			car.active.metrics.maxSpeed = speed
+		}
+	case activeRouteTopic:
+		car.navigation = parseActiveNavigation(value)
+		if car.active != nil && car.active.live != nil {
+			car.active.live.setNavigation(car.navigation)
 		}
 	case "update_available":
 		if value != "true" && value != "false" {

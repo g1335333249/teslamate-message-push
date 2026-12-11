@@ -230,7 +230,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	trackParking := cfg.eventEnabled(parkingSafety)
 	trackTires := cfg.eventEnabled(tirePressure)
 	fields := append([]string(nil), vehicleTopics...)
-	tracker := tracker{cars: make(map[int]*vehicle), threshold: cfg.lowBatteryPct, trackTrips: trackTrips,
+	tracker := tracker{cars: make(map[int]*vehicle), mapPages: cfg.mapStyle.pages, threshold: cfg.lowBatteryPct, trackTrips: trackTrips,
 		powerScale: cfg.powerScale, trackCharges: trackCharges, trackLive: cfg.mapStyle.pages != nil && cfg.eventEnabled(driveStart)}
 	if tracker.trackLive {
 		defer func() {
@@ -274,7 +274,13 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		}
 	}
 	if cfg.eventEnabled(driveEnd) {
-		fields = append(fields, tripMetricsTopics...)
+		fields = append(fields, "odometer")
+	}
+	if cfg.eventEnabled(driveEnd) || tracker.trackLive {
+		fields = append(fields, "speed")
+	}
+	if tracker.trackLive {
+		fields = append(fields, activeRouteTopic)
 	}
 	if len(cfg.commandChats) > 0 {
 		snapshots := func() ([]vehicleSnapshot, bool) {
@@ -379,12 +385,17 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			for _, car := range tracker.cars {
 				car.ratedRangeKM, car.odometerKM = nil, nil
 				car.lastSpeed, car.lastSpeedAt = nil, time.Time{}
+				car.navigation = nil
 				car.parking = parkingWatch{notified: car.parking.notified}
 				car.charge = chargeWatch{}
 				car.tires = tireWatch{}
 				car.geofence = nil
 				if car.active != nil {
 					car.active.breakTrace()
+					if car.active.live != nil {
+						car.active.live.setSpeed(nil)
+						car.active.live.setNavigation(nil)
+					}
 				}
 			}
 			trackerMu.Unlock()

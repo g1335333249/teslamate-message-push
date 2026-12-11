@@ -1,6 +1,7 @@
 'use strict';
 
 const colors = ['#73808b', '#11915d', '#d5850f', '#d73740'];
+const navigationColor = '#2a60c2';
 const status = document.getElementById('map-status');
 const container = document.getElementById('map');
 const reset = document.getElementById('fit-route');
@@ -54,12 +55,41 @@ function showStops(route) {
   if (route.state === 'driving') {
     const stale = Date.now() - Date.parse(route.fixAt) > 90_000;
     text = (stale ? '定位暂未更新' : route.current ? '行程进行中' : '等待车辆上报定位') + lastReport;
+    if (!stale && Number.isFinite(route.speedKmh)) text += ' · 时速 ' + Math.round(route.speedKmh) + ' km/h';
   } else if (route.state === 'ended') {
     text = '行程已结束' + lastReport;
   } else if (route.state === 'interrupted') {
     text = '实时追踪已停止' + lastReport;
   }
   document.getElementById('tracking-status').textContent = text;
+  showNavigation(route.navigation);
+}
+
+function showNavigation(nav) {
+  document.getElementById('navigation').hidden = !nav;
+  if (!nav) return;
+  document.getElementById('navigation-name').textContent = nav.name || '未命名目的地';
+  const km = nav.remainingKm;
+  document.getElementById('navigation-distance').textContent = Number.isFinite(km)
+    ? (km < 1 ? Math.round(km * 1000) + ' m' : km.toFixed(1) + ' km') : '—';
+  const minutes = Math.ceil(nav.minutes);
+  document.getElementById('navigation-time').textContent = Number.isFinite(minutes)
+    ? (minutes < 60 ? minutes + ' 分钟' : Math.floor(minutes / 60) + ' 小时 ' + minutes % 60 + ' 分钟') : '—';
+  document.getElementById('navigation-battery').textContent = Number.isFinite(nav.arrivalPercent)
+    ? Math.round(nav.arrivalPercent) + '%' : '—';
+  const note = document.getElementById('navigation-status');
+  const messages = {
+    ready: '高德规划的剩余路线',
+    planning: '正在规划剩余路线',
+    missing_destination: '车机尚未上报目的地坐标',
+    waiting_location: '等待车辆定位后规划路线',
+    near_destination: '已接近目的地',
+    unconfigured: '配置高德 Web 服务 Key 后可显示剩余路线',
+    outside_coverage: '当前位置或目的地超出高德驾车规划范围',
+    unavailable: '剩余路线暂时无法规划'
+  };
+  note.textContent = messages[nav.pathStatus] || '';
+  note.classList.toggle('has-path', !!nav.path?.length);
 }
 
 function routeLayers(route, position) {
@@ -72,14 +102,17 @@ function routeLayers(route, position) {
   const start = points(route.from);
   const end = points(route.to);
   const current = points(route.current);
+  const destination = points(route.navigation?.destination);
+  const remaining = (route.navigation?.path || []).map(position);
   const same = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
   const markers = [];
   if (start && !same(start, current)) {
     markers.push({ point: start, kind: same(start, end) ? 'end' : 'start', label: same(start, end) ? 'A/B' : 'A' });
   }
   if (end && !same(start, end)) markers.push({ point: end, kind: 'end', label: 'B' });
+  if (destination) markers.push({ point: destination, kind: 'destination', label: 'D' });
   if (current) markers.push({ point: current, kind: 'live', label: same(start, current) ? 'A' : '●' });
-  return { paths, markers };
+  return { paths, markers, remaining };
 }
 
 function createLeafletMap(view) {
@@ -111,7 +144,12 @@ function createLeafletMap(view) {
       layers.clearLayers();
       const anchor = route.from.point[1];
       const position = ([lat, lon]) => [lat, lon - Math.round((lon - anchor) / 360) * 360];
-      const { paths, markers } = routeLayers(route, position);
+      const { paths, markers, remaining } = routeLayers(route, position);
+      if (remaining.length > 1) {
+        L.polyline(remaining, {
+          color: navigationColor, weight: 4, dashArray: '8 8', interactive: false
+        }).addTo(layers);
+      }
       for (const path of paths) {
         L.polyline(path.points, { color: '#fff', weight: 8, opacity: .92, interactive: false }).addTo(layers);
       }
@@ -163,11 +201,17 @@ async function createAMap(view) {
   const renderer = {
     draw(route) {
       map.remove(overlays);
-      const { paths, markers } = routeLayers(route, point);
+      const { paths, markers, remaining } = routeLayers(route, point);
       overlays = paths.map((path) => new AMap.Polyline({
         path: path.points, strokeColor: path.color, strokeWeight: 5, strokeOpacity: 1,
         isOutline: true, outlineColor: '#fff', borderWeight: 2, lineJoin: 'round', lineCap: 'round'
       }));
+      if (remaining.length > 1) {
+        overlays.unshift(new AMap.Polyline({
+          path: remaining, strokeColor: navigationColor, strokeWeight: 4, strokeOpacity: 1,
+          strokeStyle: 'dashed', strokeDasharray: [8, 8], lineCap: 'round', zIndex: 45
+        }));
+      }
       for (const { point: position, kind, label } of markers) {
         const element = pin(kind, label);
         element.classList.add('amap-route-pin');
@@ -267,7 +311,8 @@ async function refresh() {
     showStops(route);
     const levels = energyLevels(route);
     const legendKey = JSON.stringify(levels);
-    const shape = JSON.stringify([route.from.point, route.to?.point, route.current?.point, route.segments, legendKey]);
+    const shape = JSON.stringify([route.from.point, route.to?.point, route.current?.point, route.segments,
+      route.navigation?.destination?.point, route.navigation?.path, legendKey]);
     if (shape !== previousShape) {
       renderer.draw(route);
       if (follow) renderer.fit();

@@ -1,20 +1,41 @@
 package main
 
 import (
+	"context"
 	"log"
 	"sync"
 	"time"
 )
 
 type liveTripMap struct {
-	mu     sync.Mutex
-	route  tripMap
-	fix    *gpsFix
-	closed bool
-	pages  *tripMapPages
-	token  string
-	names  [2]string
-	style  mapStyle
+	mu         sync.Mutex
+	route      tripMap
+	fix        *gpsFix
+	closed     bool
+	pages      *tripMapPages
+	token      string
+	names      [2]string
+	style      mapStyle
+	speed      *float64
+	navigation *activeNavigation
+	plan       *navigationPlan
+}
+
+func (m *liveTripMap) setSpeed(speed *float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.speed = speed
+}
+
+func (m *liveTripMap) setNavigation(nav *activeNavigation) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.navigation = nav
+	if nav == nil || nav.target == nil {
+		m.plan = nil
+	} else if m.plan == nil || m.plan.target != *nav.target {
+		m.plan = &navigationPlan{target: *nav.target}
+	}
 }
 
 func (m *liveTripMap) update(route tripMap) {
@@ -48,14 +69,61 @@ func (m *liveTripMap) publish(pages *tripMapPages, now time.Time, token string, 
 	return token, nil
 }
 
-func (m *liveTripMap) snapshot() browserTrip {
+func (m *liveTripMap) snapshot(ctx context.Context, now time.Time) browserTrip {
 	m.mu.Lock()
 	route, fix, names := m.route, m.fix, m.names
 	zone, style, closed := m.pages.zone, m.style, m.closed
 	m.mu.Unlock()
 	// The tracker only appends to the legs slice. Existing legs and GPS
 	// samples are immutable, so this snapshot can be read outside the lock.
-	return liveBrowserTrip(route, fix, names, zone, style, closed)
+	out := liveBrowserTrip(route, fix, names, zone, style, closed)
+	if !closed {
+		m.addTelemetry(ctx, &out, fix, style.amap, now)
+	}
+	return out
+}
+
+func (m *liveTripMap) addTelemetry(ctx context.Context, out *browserTrip, fix *gpsFix, amap *amapClient, now time.Time) {
+	m.mu.Lock()
+	matches := !m.closed && (out.Source == nil || m.route.partial ||
+		m.route.started.Sub(out.Source.Started).Abs() <= 45*time.Second)
+	speed, nav, plan := m.speed, m.navigation, m.plan
+	m.mu.Unlock()
+	if !matches {
+		return
+	}
+	out.Speed = speed
+	if nav != nil {
+		out.Navigation = mapNavigation(ctx, nav, plan, fix, amap, now)
+		// Do not paint a route that was cleared or replaced during the upstream request.
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.closed || m.plan != plan || m.navigation == nil {
+			out.Navigation = nil
+		}
+	}
+}
+
+func mapNavigation(ctx context.Context, nav *activeNavigation, plan *navigationPlan, fix *gpsFix, amap *amapClient, now time.Time) *browserNavigation {
+	out := &browserNavigation{Name: nav.name, RemainingKM: nav.km, Minutes: nav.minutes, Arrival: nav.arrival}
+	if nav.target == nil {
+		out.PathStatus = "missing_destination"
+		return out
+	}
+	out.Destination = &browserWaypoint{Point: browserPoint(*nav.target), Name: nav.name}
+	switch {
+	case fix == nil || now.Sub(fix.at) > maxGPSGap:
+		out.PathStatus = "waiting_location"
+	case distanceKM(fix.point, *nav.target) <= 0.02:
+		out.PathStatus = "near_destination"
+	case amap == nil:
+		out.PathStatus = "unconfigured"
+	case gcj02(fix.point) == fix.point || gcj02(*nav.target) == *nav.target:
+		out.PathStatus = "outside_coverage"
+	default:
+		out.Path, out.PathStatus = plan.remaining(ctx, *fix, amap, now)
+	}
+	return out
 }
 
 func (m *liveTripMap) close(route tripMap) {

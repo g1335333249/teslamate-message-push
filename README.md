@@ -81,6 +81,8 @@ docker compose logs -f teslamate-message-push
 
 自动推送和「最近行程」可附上「打开交互地图」按钮。网页支持拖动和缩放，保留实际 GPS 轨迹、起终点和能耗分色。开始卡片和结束卡片使用同一个链接。行驶时页面约每 2 秒读取一次 TeslaMate 已上报的定位，显示起点、已驶路线和最新位置。停车后，同一个链接显示本次已记录的完整路线与终点。
 
+行驶时，地图也会显示最近上报的时速。车机设有导航时，地图显示导航目的地、剩余距离、预计剩余时间和预计到达电量。配置 `AMAP_WEB_API_KEY` 后，服务使用高德驾车路径规划绘制到目的地的蓝色虚线，并随车辆移动缩短或重新规划。高德使用车辆当前坐标和目的地坐标计算道路线路，车机上报的各项预计数据仍直接显示在地图上。车机取消导航或行程结束后，地图隐藏导航信息和虚线。[TeslaMate 导航数据](https://docs.teslamate.org/docs/integrations/mqtt/#active_route-payload-examples) · [高德驾车路径规划](https://lbs.amap.com/api/webservice/guide/api/newroute)
+
 配置 `TESLAMATE_DATABASE_URL` 后，旧链接或服务重启导致追踪中断的链接，可在找到唯一匹配的 TeslaMate 行程时从数据库补齐轨迹。缺少车辆 ID 的旧链接只在单车数据库中尝试补齐，并核对开始时间和起点。
 
 如果自定义了 `EVENTS`，请包含 `drive_start` 以接收行程开始卡片。
