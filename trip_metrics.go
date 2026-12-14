@@ -132,10 +132,11 @@ func tripMetricRows(m tripMetrics, r *tripMap, gpsDistance float64) []cardElemen
 	ratedRange, rangeDetail := ratedRangeChange(m.start.ratedRangeKM, m.end.ratedRangeKM)
 	average, averageDetail := "暂无数据", ""
 	duration := r.ended.Sub(r.started)
+	hasCompleteGPS := !r.partial && r.gaps == 0 && gpsDistance > 0 && duration > 0 &&
+		r.first != nil && r.last != nil && r.first.at.Sub(r.started) <= 3*driveGrace && r.ended.Sub(r.last.at) <= 3*driveGrace
 	if m.averageSpeed != nil {
 		average = fmt.Sprintf("%.1f km/h", *m.averageSpeed)
-	} else if !r.partial && r.gaps == 0 && gpsDistance > 0 && duration > 0 &&
-		r.first != nil && r.last != nil && r.first.at.Sub(r.started) <= 3*driveGrace && r.ended.Sub(r.last.at) <= 3*driveGrace {
+	} else if hasCompleteGPS {
 		average = fmt.Sprintf("%.1f km/h", gpsDistance/duration.Hours())
 		averageDetail = "GPS 估算"
 	}
@@ -147,8 +148,17 @@ func tripMetricRows(m tripMetrics, r *tripMap, gpsDistance float64) []cardElemen
 		}
 	}
 
+	achievement := "暂无数据"
+	if from, to := m.start.ratedRangeKM, m.end.ratedRangeKM; hasCompleteGPS && from != nil && to != nil && *from > *to {
+		rate := 100 * (gpsDistance / (*from - *to))
+		if !math.IsInf(rate, 0) {
+			achievement = fmt.Sprintf("%.2f%%", rate)
+		}
+	}
+
 	return []cardElement{
 		metricRow(metricColumn("本次耗电", battery, batteryDetail), metricColumn("表显续航", ratedRange, rangeDetail)),
+		metricText("续航达成率", achievement, "GPS 里程 ÷ 表显续航缩减量"),
 		metricRow(metricColumn("平均时速", average, averageDetail), metricColumn("最高时速", peak, peakDetail)),
 	}
 }

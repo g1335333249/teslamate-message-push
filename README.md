@@ -75,6 +75,8 @@ docker compose logs -f teslamate-message-push
 
 行程结束卡片按起终点电量差显示耗电，例如电量从 82% 到 77% 时显示「下降5%」，并展示 TeslaMate 的额定续航读数及变化量。已连接 PostgreSQL 时优先采用匹配的已完成行程。实时数据来自 MQTT，平均时速用里程表增量除以行程时长，最高时速显示本次观测峰值。里程表数据缺失时，可用完整 GPS 轨迹估算平均时速。缺失指标会标注「暂无数据」。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
+行程结束卡片以 GPS 里程除以表显续航缩减量计算续航达成率，保留两位小数，例如 `80.35%`。表显续航持平、增加或缺读数，以及 GPS 轨迹不完整时，达成率显示「暂无数据」。
+
 路线按行程经过时间等分为十段。服务对 MQTT 电池功率积分，计入回收电量，再按观测到的 GPS 距离估算每段净能耗。图例的上限按本次行程的峰值向上取整到 50 Wh/km，高耗能区间用逐步加深的颜色区分。例如峰值 418 Wh/km 时图例到 450，峰值 250 Wh/km 时图例到 250。灰色表示功率或里程数据不足。断线、定位间隔超过 90 秒或明显的定位跳点会在路线中留下断点。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
 地图按整条轨迹的范围取景，短行程自动放大，比例尺随取景范围调整。要显示国内道路底图并解析地点，可以在高德开放平台申请 **Web 服务 API** Key，在 `.env` 设置 `AMAP_WEB_API_KEY` 后执行 `./update.sh`。服务将 GPS 坐标在本地转换为高德坐标，只向高德请求底图中心和需要解析的起终点，能耗分色轨迹在本机绘制。可用 `--test-trip-card` 预览当前底图配置。[高德静态地图](https://lbs.amap.com/api/webservice/guide/api/staticmaps/) · [高德逆地理编码](https://lbs.amap.com/api/webservice/guide/api/georegeo/)

@@ -58,3 +58,40 @@ func TestPartialTripDoesNotInventStartingMetrics(t *testing.T) {
 		t.Fatalf("partial trip exposed unsupported metrics: %+v", m)
 	}
 }
+
+func TestTripRangeAchievement(t *testing.T) {
+	start := time.Unix(1000, 0)
+	end := start.Add(time.Minute)
+	route := tripMap{started: start, ended: end, first: &gpsFix{at: start}, last: &gpsFix{at: end}}
+	startRange, endRange, higherRange := 420.0, 400.0, 421.0
+	for _, tc := range []struct {
+		name     string
+		endRange *float64
+		gpsKM    float64
+		partial  bool
+		gaps     int
+		want     string
+	}{
+		{"two decimal places", &endRange, 16.07, false, 0, "80.35%"},
+		{"above 100 percent", &endRange, 21.13, false, 0, "105.65%"},
+		{"same displayed range", &startRange, 16.07, false, 0, "暂无数据"},
+		{"increased displayed range", &higherRange, 16.07, false, 0, "暂无数据"},
+		{"missing displayed range", nil, 16.07, false, 0, "暂无数据"},
+		{"missing GPS distance", &endRange, 0, false, 0, "暂无数据"},
+		{"partial GPS track", &endRange, 16.07, true, 0, "暂无数据"},
+		{"disconnected GPS track", &endRange, 16.07, false, 1, "暂无数据"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := route
+			r.partial, r.gaps = tc.partial, tc.gaps
+			metrics := tripMetrics{start: tripReadings{ratedRangeKM: &startRange}, end: tripReadings{ratedRangeKM: tc.endRange}}
+			rows := tripMetricRows(metrics, &r, tc.gpsKM)
+			for _, row := range rows {
+				if strings.Contains(row.Content, "续航达成率") && strings.Contains(row.Content, "**"+tc.want+"**") {
+					return
+				}
+			}
+			t.Fatalf("expected range achievement %q, got %+v", tc.want, rows)
+		})
+	}
+}
