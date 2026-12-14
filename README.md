@@ -140,7 +140,15 @@ GRANT SELECT ON TABLE public.cars, public.settings, public.drives, public.positi
 
 续航达成率采用有效行程的 GPS 总里程除以同一批行程的表显续航总缩减量，注明覆盖段数。已结束的跨期行程按时间比例分摊。周报、月报和年报用柱形字符显示里程和能耗趋势。常走路线按起终点名称和方向分组，至少有两次完整行程才对比首次与最近一次的用时、耗电和达成率。年报还列出最长行程及最常到达地点。地点统计需要有围栏或地址记录及对应读权限。
 
-估算满电表显与可用容量使用相同样本，并分别与之前 90 天的有效样本对比。可选的 `BATTERY_NEW_KWH` 用于估算相对新车可用容量的衰减。该值受温度、标定与采样影响，不能用于判定真实电池健康度。
+估算满电表显与可用容量使用相同样本，并分别与之前 90 天的有效样本对比。容量估值受温度、标定与采样影响，不能用于判定真实电池健康度。
+
+`查电池` 和所有周期总结都按车选择基准。已有 `BATTERY_NEW_KWH` 的车辆沿用手动值。留空时优先读取 [TeslaMate 车辆设置](https://github.com/teslamate-org/teslamate/pull/6059) 中保存的 `car_settings.usable_kwh_new`。此值由用户填写。仅在当前数据库已有此列、设置过该值且希望读取它时，才需要给报表账号额外的读取权限。
+
+```sql
+GRANT SELECT (id, usable_kwh_new) ON TABLE public.car_settings TO teslamate_report;
+```
+
+版本较旧、未填写或无权限时，服务从最近 90 天之前最早的 3～10 次有效充电中取估算容量的中位数，显示相对「早期观测基准」的容量变化。该基准可能晚于提车时间，不能代表出厂容量。早期记录不足 3 次时不显示变化率。
 
 周报、月报和年报对比上一完整周期的里程、平均能耗和已记录的哨兵停车掉电。缺少哨兵掉电记录时卡片标明缺少记录。已有充电费用时显示记账金额与覆盖次数，费用和里程均完整时显示本期充电费用除以本期行驶里程得到的每百公里费用。金额沿用 TeslaMate 中记录的币种。
 
@@ -227,7 +235,7 @@ Compose 的容器健康检查探测 `/healthz`，可通过 Docker 容器状态�
 | `TESLAMATE_DATABASE_URL` | TeslaMate PostgreSQL 只读连接串。配置后启用日报、周报、月报和年报。 |
 | `REPORT_TIMEZONE` | 用车报告和 Compose 容器应用日志的时区，默认 `Asia/Shanghai`。 |
 | `RANGE_ACHIEVEMENT_THRESHOLDS` | 续航达成率四个递增整数分界，默认 `70,80,90,100`。 |
-| `BATTERY_NEW_KWH` | 各车新车可用容量，例如 `1:60,2:75`。留空不估算衰减。 |
+| `BATTERY_NEW_KWH` | 各车新车可用容量，例如 `1:60,2:75`。留空自动查询 TeslaMate，缺少新车基准时尝试比较早期记录。 |
 | `ELECTRICITY_PRICE_PER_KWH` | 每 kWh 电价，例如 `0.60`。填写后在行程结束与用车总结按净耗电估算行驶电费。 |
 | `FUEL_L_PER_100KM`、`FUEL_PRICE_PER_L` | 对比车辆的百公里油耗和每升油价。与电价一起配置才估算同里程油电费用差，请使用同一种货币。 |
 | `SENTRY_DRAIN_PERCENT` | 哨兵开启期间停车掉电的通知阈值，默认 2%。 |

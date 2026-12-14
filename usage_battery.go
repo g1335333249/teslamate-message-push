@@ -20,6 +20,8 @@ type batteryUsage struct {
 	capacitySamples                      int
 	full, previousFull, previousCapacity sql.NullFloat64
 	baseline                             float64
+	baselineSource                       string
+	earlySamples                         int
 	name                                 string
 }
 
@@ -41,6 +43,20 @@ func readBatteryUsage(ctx context.Context, db *sql.DB, w reportWindow, selected 
 	}
 	return results, rows.Err()
 }
+
+const capacitySamplesSQL = `
+    SELECT s.efficiency * ch.rated_battery_range_km * 100.0 / NULLIF(ch.usable_battery_level,0) AS kwh, ch.rated_battery_range_km*100.0/NULLIF(ch.usable_battery_level,0) AS km
+    FROM charging_processes cp
+    JOIN LATERAL (
+      SELECT rated_battery_range_km, usable_battery_level
+      FROM charges
+      WHERE charging_process_id = cp.id AND date <= cp.end_date
+      ORDER BY date DESC, id DESC LIMIT 1
+    ) ch ON true
+    WHERE cp.car_id = s.id AND cp.charge_energy_added >= 14 AND s.efficiency > 0
+      AND ch.usable_battery_level BETWEEN 20 AND 100 AND ch.rated_battery_range_km > 0
+      AND ch.rated_battery_range_km <= 2000
+`
 
 const batteryUsageSQL = `
 WITH selected AS (
@@ -79,18 +95,9 @@ LEFT JOIN LATERAL (
   SELECT CASE WHEN count(*) >= 3 THEN avg(session.kwh)::double precision END AS kwh,
          CASE WHEN count(*)>=3 THEN avg(session.km)::double precision END AS km, count(*)::integer AS samples
   FROM (
-    SELECT s.efficiency * ch.rated_battery_range_km * 100.0 / ch.usable_battery_level AS kwh, ch.rated_battery_range_km*100.0/ch.usable_battery_level AS km
-    FROM charging_processes cp
-    JOIN LATERAL (
-      SELECT rated_battery_range_km, usable_battery_level
-      FROM charges
-      WHERE charging_process_id = cp.id AND date <= cp.end_date
-      ORDER BY date DESC, id DESC LIMIT 1
-    ) ch ON true
-    WHERE cp.car_id = s.id AND cp.end_date >= $2::timestamp - interval '90 days'
-      AND cp.end_date < $2::timestamp AND cp.charge_energy_added >= 14 AND s.efficiency > 0
-      AND ch.usable_battery_level BETWEEN 20 AND 100 AND ch.rated_battery_range_km > 0
-      AND ch.rated_battery_range_km <= 2000
+    ` + capacitySamplesSQL + `
+    AND cp.end_date >= $2::timestamp - interval '90 days'
+    AND cp.end_date < $2::timestamp
     ORDER BY cp.end_date DESC, cp.id DESC LIMIT 10
   ) session
 ) estimate ON true
@@ -144,16 +151,24 @@ func appendBatteryUsage(card *feishuCard, w reportWindow, b batteryUsage) bool {
 		}
 		if b.baseline > 0 {
 			change := 100 * (1 - b.capacity.Float64/b.baseline)
-			if change >= 0 {
-				changes = append(changes, fmt.Sprintf("相对新车 %.1f kWh 估算衰减 %.2f%%", b.baseline, change))
-			} else {
-				changes = append(changes, "估值高于新车基准，暂不判断衰减")
+			switch {
+			case b.earlySamples > 0:
+				changes = append(changes, fmt.Sprintf("早期观测基准 %.1f kWh（%d 次）· 容量变化 %s", b.baseline, b.earlySamples, formatUsageDelta(-change, 2, "%")))
+			case change >= 0:
+				changes = append(changes, fmt.Sprintf("新车基准 %.1f kWh（%s）· 估算衰减 %.2f%%", b.baseline, b.baselineSource, change))
+			default:
+				changes = append(changes, fmt.Sprintf("估值高于新车基准 %.1f kWh（%s），暂不判断衰减", b.baseline, b.baselineSource))
 			}
+		} else {
+			changes = append(changes, "暂无新车容量或足够的早期充电记录，暂不计算变化率。")
 		}
 		if len(changes) > 0 {
 			card.Elements = append(card.Elements, cardNote(strings.Join(changes, " · ")))
 		}
 		return true
+	}
+	if b.baseline > 0 {
+		card.Elements = append(card.Elements, cardNote(fmt.Sprintf("新车基准 %.1f kWh（%s）", b.baseline, b.baselineSource)))
 	}
 	card.Elements = append(card.Elements, cardNote(fmt.Sprintf("可用容量暂无估算（近 90 天 %d 次有效充电，至少需要 3 次）。", b.capacitySamples)))
 	return false
@@ -172,10 +187,93 @@ func readBatteryTrends(ctx context.Context, db *sql.DB, w reportWindow, cfg conf
 	}
 	for id, b := range recent {
 		b.baseline = cfg.newCapacity[id]
+		if b.baseline > 0 {
+			b.baselineSource = "手动配置"
+		}
 		b.previousCapacity, b.previousFull = old[id].capacity, old[id].full
 		recent[id] = b
 	}
+	fillBatteryBaselines(ctx, db, recent, cutoff)
 	return recent, nil
+}
+
+// The per-car setting is optional. Check column visibility first so older
+// schemas and restricted reporting roles do not generate failed SQL on every report.
+func fillBatteryBaselines(ctx context.Context, db *sql.DB, vehicles map[int]batteryUsage, cutoff time.Time) {
+	missing := make(map[int]bool)
+	for id, b := range vehicles {
+		if b.baseline == 0 {
+			missing[id] = true
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	var available bool
+	err := db.QueryRowContext(ctx, `
+ SELECT count(*)=2 FROM information_schema.columns
+ WHERE table_schema=current_schema() AND table_name='car_settings'
+   AND column_name IN ('id','usable_kwh_new')`).Scan(&available)
+	if err != nil {
+		log.Printf("check TeslaMate battery settings: %v", err)
+	}
+	if available {
+		err = loadBaselines(ctx, db, vehicles, missing, `
+ SELECT c.id,cs.usable_kwh_new::double precision,0
+ FROM cars c JOIN car_settings cs ON cs.id=c.settings_id
+ WHERE c.id=ANY($1::integer[]) AND cs.usable_kwh_new>0`, sqlIDs(missing))
+		if err != nil {
+			log.Printf("read TeslaMate battery settings: %v", err)
+		}
+	}
+	for id := range missing {
+		if !vehicles[id].capacity.Valid {
+			delete(missing, id)
+		}
+	}
+	if len(missing) == 0 || ctx.Err() != nil {
+		return
+	}
+	// Compare independent samples. A median limits the impact of a single
+	// miscalibrated early reading, including on used vehicles.
+	err = loadBaselines(ctx, db, vehicles, missing, `
+ SELECT s.id, percentile_cont(0.5) WITHIN GROUP (ORDER BY first_sessions.kwh::double precision),count(*)
+ FROM cars s CROSS JOIN LATERAL (
+ `+capacitySamplesSQL+`
+ AND cp.end_date < $2::timestamp
+ ORDER BY cp.end_date,cp.id LIMIT 10
+ ) first_sessions
+ WHERE s.id=ANY($1::integer[])
+ GROUP BY s.id HAVING count(*)>=3`, sqlIDs(missing), cutoff)
+	if err != nil {
+		log.Printf("read early battery estimates: %v", err)
+	}
+}
+
+func loadBaselines(ctx context.Context, db *sql.DB, vehicles map[int]batteryUsage, missing map[int]bool, query string, args ...any) error {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, count int
+		var value float64
+		if err := rows.Scan(&id, &value, &count); err != nil {
+			return err
+		}
+		if !missing[id] || !(value > 0) || math.IsInf(value, 0) {
+			continue
+		}
+		b := vehicles[id]
+		b.baseline, b.earlySamples = value, count
+		if count == 0 {
+			b.baselineSource = "TeslaMate 设置"
+		}
+		vehicles[id] = b
+		delete(missing, id)
+	}
+	return rows.Err()
 }
 
 func appendBatteryQuery(ctx context.Context, card *feishuCard, db *sql.DB, cfg config, now time.Time) error {

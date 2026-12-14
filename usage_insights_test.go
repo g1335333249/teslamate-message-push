@@ -102,7 +102,7 @@ func TestBatteryEstimatesAndConfiguration(t *testing.T) {
 	if err != nil || cfg.prices.electric != .61 {
 		t.Fatal(err)
 	}
-	b := batteryUsage{baseline: cfg.newCapacity[1], capacity: sql.NullFloat64{Float64: 57, Valid: true}, full: sql.NullFloat64{Float64: 380, Valid: true}, previousFull: sql.NullFloat64{Float64: 390, Valid: true}, capacitySamples: 4}
+	b := batteryUsage{baseline: cfg.newCapacity[1], baselineSource: "手动配置", capacity: sql.NullFloat64{Float64: 57, Valid: true}, full: sql.NullFloat64{Float64: 380, Valid: true}, previousFull: sql.NullFloat64{Float64: 390, Valid: true}, capacitySamples: 4}
 	var card feishuCard
 	appendBatteryUsage(&card, reportWindow{}, b)
 	requireCardText(t, card, "5.00%", "380.0 km", "-10.0 km")
@@ -110,4 +110,29 @@ func TestBatteryEstimatesAndConfiguration(t *testing.T) {
 	if _, err = loadConfig(); err == nil {
 		t.Fatal("accepted NaN")
 	}
+}
+
+func TestCapacitySourcesAreExplicit(t *testing.T) {
+	for _, tc := range []struct {
+		source     string
+		baseline   float64
+		count      int
+		want, omit string
+	}{
+		{"TeslaMate 设置", 60, 0, "估算衰减 5.00%", "早期观测基准"},
+		{"", 60, 5, "容量变化 -5.00%", "新车"},
+		{"", 57, 3, "容量变化 持平", "估算衰减"},
+		{"", 0, 0, "暂不计算变化率", "估算衰减"},
+	} {
+		var card feishuCard
+		b := batteryUsage{baseline: tc.baseline, earlySamples: tc.count, baselineSource: tc.source, capacity: sql.NullFloat64{Float64: 57, Valid: true}, capacitySamples: 5}
+		appendBatteryUsage(&card, reportWindow{}, b)
+		text := requireCardText(t, card, tc.want, tc.source)
+		if strings.Contains(text, tc.omit) {
+			t.Fatal(text)
+		}
+	}
+	var card feishuCard
+	appendBatteryUsage(&card, reportWindow{}, batteryUsage{baseline: 62, baselineSource: "TeslaMate 设置"})
+	requireCardText(t, card, "新车基准 62.0 kWh", "TeslaMate 设置", "可用容量暂无估算")
 }
