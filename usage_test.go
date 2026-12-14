@@ -1,11 +1,37 @@
 package main
 
 import (
+	"database/sql"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestBatteryUsageShownInEveryReportPeriod(t *testing.T) {
+	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	for _, kind := range []reportKind{daily, weekly, monthly} {
+		w := latestReport(kind, now)
+		row := vehicleUsage{id: 1, battery: &batteryUsage{
+			first: sql.Null[int]{V: 80, Valid: true}, last: sql.Null[int]{V: 70, Valid: true},
+			firstAt: sql.NullTime{Time: w.start.Add(time.Minute), Valid: true},
+			lastAt:  sql.NullTime{Time: w.end.Add(-time.Minute), Valid: true},
+			min:     sql.Null[int]{V: 47, Valid: true}, max: sql.Null[int]{V: 80, Valid: true},
+			usable: sql.Null[int]{V: 66, Valid: true}, lastRange: sql.NullFloat64{Float64: 335.3, Valid: true},
+			capacity: sql.NullFloat64{Float64: 59.9, Valid: true}, capacitySamples: 3,
+		}}
+		body, err := json.Marshal(formatUsageReport(w, []vehicleUsage{row, {id: 2, battery: &batteryUsage{capacitySamples: 1}}}, nil, nil, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"80% → 70%", "47%–80%", "可用电量 66%", "335.3 km", "59.9 kWh", "3 次有效充电", "本期暂无电池采样", "1 次有效充电"} {
+			if !strings.Contains(string(body), want) {
+				t.Errorf("%s: missing %q in %s", kind, want, body)
+			}
+		}
+	}
+}
 
 func TestReportWindows(t *testing.T) {
 	zone, err := time.LoadLocation("Asia/Shanghai")

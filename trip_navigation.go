@@ -24,6 +24,19 @@ type activeNavigation struct {
 	arrival     *float64
 }
 
+func sameNavigationDestination(a, b *activeNavigation) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a.name != "" && b.name != "" && a.name != b.name {
+		return false
+	}
+	if a.target != nil && b.target != nil {
+		return distanceKM(*a.target, *b.target) < 0.1
+	}
+	return a.name != "" && a.name == b.name
+}
+
 func parseActiveNavigation(value string) *activeNavigation {
 	var sample struct {
 		Name     string          `json:"destination"`

@@ -1,0 +1,131 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"math"
+	"strings"
+)
+
+type batteryUsage struct {
+	firstAt, lastAt       sql.NullTime
+	first, last, min, max sql.Null[int]
+	usable                sql.Null[int]
+	firstRange, lastRange sql.NullFloat64
+	capacity              sql.NullFloat64
+	capacitySamples       int
+}
+
+func readBatteryUsage(ctx context.Context, db *sql.DB, w reportWindow, selected map[int]bool) (map[int]batteryUsage, error) {
+	rows, err := db.QueryContext(ctx, batteryUsageSQL, w.start.UTC(), w.end.UTC(), sqlIDs(selected))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	results := make(map[int]batteryUsage)
+	for rows.Next() {
+		var id int
+		var usage batteryUsage
+		if err := rows.Scan(&id, &usage.firstAt, &usage.lastAt, &usage.first, &usage.last, &usage.min, &usage.max,
+			&usage.usable, &usage.firstRange, &usage.lastRange, &usage.capacity, &usage.capacitySamples); err != nil {
+			return nil, err
+		}
+		results[id] = usage
+	}
+	return results, rows.Err()
+}
+
+const batteryUsageSQL = `
+WITH selected AS (
+  SELECT id, efficiency FROM cars
+  WHERE $3::integer[] IS NULL OR id = ANY($3)
+), samples AS (
+  SELECT p.car_id, p.id, p.date, p.battery_level, p.usable_battery_level, p.rated_battery_range_km, 0 AS source
+  FROM positions p JOIN selected s ON s.id = p.car_id
+  WHERE p.date >= $1::timestamp AND p.date < $2::timestamp AND p.battery_level BETWEEN 0 AND 100
+  UNION ALL
+  SELECT cp.car_id, ch.id, ch.date, ch.battery_level, ch.usable_battery_level, ch.rated_battery_range_km, 1 AS source
+  FROM charging_processes cp JOIN selected s ON s.id = cp.car_id
+  JOIN charges ch ON ch.charging_process_id = cp.id
+  WHERE cp.start_date < $2::timestamp AND (cp.end_date IS NULL OR cp.end_date >= $1::timestamp)
+    AND ch.date >= $1::timestamp AND ch.date < $2::timestamp AND ch.battery_level BETWEEN 0 AND 100
+), extrema AS (
+  SELECT car_id, min(battery_level) AS min_soc, max(battery_level) AS max_soc
+  FROM samples GROUP BY car_id
+), first_sample AS (
+  SELECT DISTINCT ON (car_id) car_id, date, battery_level, rated_battery_range_km
+  FROM samples ORDER BY car_id, date, source, id
+), last_sample AS (
+  SELECT DISTINCT ON (car_id) car_id, date, battery_level, usable_battery_level, rated_battery_range_km
+  FROM samples ORDER BY car_id, date DESC, source DESC, id DESC
+)
+SELECT s.id, f.date, l.date, f.battery_level, l.battery_level, e.min_soc, e.max_soc,
+       CASE WHEN l.usable_battery_level BETWEEN 0 AND 100 THEN l.usable_battery_level END,
+       CASE WHEN f.rated_battery_range_km BETWEEN 0 AND 2000 THEN f.rated_battery_range_km::double precision END,
+       CASE WHEN l.rated_battery_range_km BETWEEN 0 AND 2000 THEN l.rated_battery_range_km::double precision END,
+       estimate.kwh, estimate.samples
+FROM selected s
+LEFT JOIN extrema e ON e.car_id = s.id
+LEFT JOIN first_sample f ON f.car_id = s.id
+LEFT JOIN last_sample l ON l.car_id = s.id
+LEFT JOIN LATERAL (
+  SELECT CASE WHEN count(*) >= 3 THEN avg(session.kwh)::double precision END AS kwh,
+         count(*)::integer AS samples
+  FROM (
+    SELECT s.efficiency * ch.rated_battery_range_km * 100.0 / ch.usable_battery_level AS kwh
+    FROM charging_processes cp
+    JOIN LATERAL (
+      SELECT rated_battery_range_km, usable_battery_level
+      FROM charges
+      WHERE charging_process_id = cp.id AND date <= cp.end_date
+      ORDER BY date DESC, id DESC LIMIT 1
+    ) ch ON true
+    WHERE cp.car_id = s.id AND cp.end_date >= $2::timestamp - interval '90 days'
+      AND cp.end_date < $2::timestamp AND cp.charge_energy_added >= 14 AND s.efficiency > 0
+      AND ch.usable_battery_level BETWEEN 20 AND 100 AND ch.rated_battery_range_km > 0
+      AND ch.rated_battery_range_km <= 2000
+    ORDER BY cp.end_date DESC, cp.id DESC LIMIT 10
+  ) session
+) estimate ON true
+ORDER BY s.id
+`
+
+func appendBatteryUsage(card *feishuCard, w reportWindow, b batteryUsage) bool {
+	card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: "**电池概况**"})
+	if b.last.Valid && b.lastAt.Valid {
+		level := fmt.Sprintf("%d%%", b.last.V)
+		details := []string{"末次采样 " + b.lastAt.Time.In(w.end.Location()).Format("01-02 15:04")}
+		if b.first.Valid && b.firstAt.Valid && b.firstAt.Time.Before(b.lastAt.Time) {
+			level = fmt.Sprintf("%d%% → %s", b.first.V, level)
+			details = append(details, "首次采样 "+b.firstAt.Time.In(w.end.Location()).Format("01-02 15:04"))
+		}
+		if b.min.Valid && b.max.Valid && b.min.V != b.max.V {
+			details = append(details, fmt.Sprintf("观测区间 %d%%–%d%%", b.min.V, b.max.V))
+		}
+		rangeKM := "暂无读数"
+		var latest []string
+		if b.lastRange.Valid {
+			rangeKM = fmt.Sprintf("%.1f km", b.lastRange.Float64)
+			if b.firstRange.Valid && b.firstAt.Valid && b.firstAt.Time.Before(b.lastAt.Time) {
+				latest = append(latest, "较首次"+ratedRangeDelta(b.lastRange.Float64-b.firstRange.Float64))
+			}
+		}
+		if b.usable.Valid {
+			latest = append(latest, fmt.Sprintf("末次可用电量 %d%%", b.usable.V))
+		}
+		card.Elements = append(card.Elements, metricRow(
+			metricColumn("仪表电量", level, strings.Join(details, "\n")),
+			metricColumn("末次表显续航", rangeKM, strings.Join(latest, "\n")),
+		))
+	} else {
+		card.Elements = append(card.Elements, cardNote("本期暂无电池采样。"))
+	}
+	if b.capacity.Valid && b.capacity.Float64 > 0 && !math.IsInf(b.capacity.Float64, 0) {
+		card.Elements = append(card.Elements, metricText("估算可用容量", fmt.Sprintf("%.1f kWh", b.capacity.Float64),
+			fmt.Sprintf("截止本期末 · 近 90 天 %d 次有效充电", b.capacitySamples)))
+		return true
+	}
+	card.Elements = append(card.Elements, cardNote(fmt.Sprintf("可用容量暂无估算（近 90 天 %d 次有效充电，至少需要 3 次）。", b.capacitySamples)))
+	return false
+}

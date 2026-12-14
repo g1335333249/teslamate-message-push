@@ -8,18 +8,20 @@ import (
 )
 
 const (
-	driveStart        = "drive_start"
-	driveEnd          = "drive_end"
-	chargeStart       = "charge_start"
-	chargeEnd         = "charge_end"
-	chargeInterrupted = "charge_interrupted"
-	lowBattery        = "low_battery"
-	updateAvailable   = "update_available"
-	sentryEnergy      = "sentry_energy"
-	standbyDrain      = "standby_drain"
-	parkingSafety     = "parking_safety"
-	tirePressure      = "tire_pressure"
-	geofenceChange    = "geofence"
+	driveStart           = "drive_start"
+	driveEnd             = "drive_end"
+	chargeStart          = "charge_start"
+	chargeEnd            = "charge_end"
+	chargeInterrupted    = "charge_interrupted"
+	chargePowerDrop      = "charge_power_drop"
+	lowBattery           = "low_battery"
+	navigationLowBattery = "navigation_low_battery"
+	updateAvailable      = "update_available"
+	sentryEnergy         = "sentry_energy"
+	standbyDrain         = "standby_drain"
+	parkingSafety        = "parking_safety"
+	tirePressure         = "tire_pressure"
+	geofenceChange       = "geofence"
 )
 
 var eventTitles = map[string]string{
@@ -27,6 +29,7 @@ var eventTitles = map[string]string{
 	chargeStart: "开始充电", chargeEnd: "充电结束",
 	lowBattery: "低电量提醒", updateAvailable: "有软件更新可用",
 	sentryEnergy: "哨兵耗电提醒", chargeInterrupted: "充电中断",
+	chargePowerDrop: "充电功率持续下降", navigationLowBattery: "导航到达电量偏低",
 	standbyDrain:  "停车异常掉电",
 	parkingSafety: "停车安全提醒", tirePressure: "胎压异常", geofenceChange: "地点提醒",
 }
@@ -46,6 +49,8 @@ type event struct {
 	tripMetrics  *tripMetrics
 	sentry       *sentryAlert
 	charge       *chargeSummary
+	powerDrop    *chargingPowerDrop
+	navigation   *activeNavigation
 	parking      []string
 	tires        []tireAlert
 	fence        *geofenceAlert
@@ -74,26 +79,31 @@ type vehicle struct {
 	lastSpeed       *float64
 	lastSpeedAt     time.Time
 	navigation      *activeNavigation
+	navigationAt    time.Time
+	navigationAlert *activeNavigation
 	ratedRangeKM    *float64
 	odometerKM      *float64
 	active          *trip
 	finishing       *trip
 	parking         parkingWatch
 	charge          chargeWatch
+	powerWatch      chargingPowerWatch
 	tires           tireWatch
 	geofence        *string
 }
 
 type tracker struct {
-	cars         map[int]*vehicle
-	mapPages     *tripMapPages
-	threshold    int
-	trackTrips   bool
-	trackLive    bool
-	powerScale   float64
-	trackCharges bool
-	parkingDelay time.Duration
-	geofences    map[string]bool
+	cars             map[int]*vehicle
+	mapPages         *tripMapPages
+	threshold        int
+	arrivalThreshold int
+	trackTrips       bool
+	trackLive        bool
+	powerScale       float64
+	trackCharges     bool
+	trackPowerDrop   bool
+	parkingDelay     time.Duration
+	geofences        map[string]bool
 }
 
 // Retained messages establish the current baseline on initial subscription and reconnect.
@@ -151,6 +161,20 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			return events
 		}
 		car.state = value
+		if previous == "driving" && value != "driving" {
+			car.navigationAt = time.Time{}
+		}
+		if value == "driving" && !retained && previous != value && !car.navigationAt.IsZero() && now.Sub(car.navigationAt) <= time.Minute {
+			if alert := car.navigationNotice(t.arrivalThreshold, now); alert != nil {
+				events = append(events, *alert)
+			}
+		}
+		if value != "charging" {
+			car.powerWatch = chargingPowerWatch{}
+			if previous == "charging" {
+				car.charge.finishEstimate = time.Time{}
+			}
+		}
 		if t.parkingDelay > 0 {
 			car.parking.updateState(previous, value, retained, now, t.parkingDelay)
 		}
@@ -280,6 +304,12 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		if car.active != nil && car.active.live != nil {
 			car.active.live.setNavigation(car.navigation)
 		}
+		if !retained {
+			car.navigationAt = now
+			if alert := car.navigationNotice(t.arrivalThreshold, now); alert != nil {
+				events = append(events, *alert)
+			}
+		}
 	case "update_available":
 		if value != "true" && value != "false" {
 			return events
@@ -292,8 +322,14 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		}
 	case "locked", "doors_open", "windows_open", "trunk_open", "frunk_open", "is_user_present":
 		car.parking.apply(field, value, car.state, retained, now, t.parkingDelay)
-	case "charging_state", "charge_limit_soc", "charge_energy_added", "scheduled_charging_start_time", "plugged_in":
+	case "charging_state", "charge_limit_soc", "charge_energy_added", "scheduled_charging_start_time", "plugged_in",
+		"charger_power", "time_to_full_charge":
 		car.charge.apply(field, value, retained, now)
+		if t.trackPowerDrop && !retained {
+			if alert := car.powerWatch.observe(car, field, now); alert != nil {
+				events = append(events, event{kind: chargePowerDrop, carID: carID, carName: car.name, battery: car.battery, powerDrop: alert, occurredAt: now})
+			}
+		}
 	case "geofence":
 		previous := car.geofence
 		car.geofence = &value
@@ -313,6 +349,19 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		car.tires.apply(field, value, retained, now)
 	}
 	return events
+}
+
+func (car *vehicle) navigationNotice(threshold int, now time.Time) *event {
+	nav := car.navigation
+	if sameNavigationDestination(car.navigationAlert, nav) {
+		return nil
+	}
+	car.navigationAlert = nil
+	if threshold <= 0 || car.state != "driving" || nav == nil || nav.arrival == nil || *nav.arrival > float64(threshold) {
+		return nil
+	}
+	car.navigationAlert = nav
+	return &event{kind: navigationLowBattery, carID: car.id, carName: car.name, navigation: nav, occurredAt: now}
 }
 
 func (car *vehicle) endingTripMetrics() *tripReadings {

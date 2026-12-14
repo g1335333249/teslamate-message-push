@@ -11,31 +11,32 @@ import (
 )
 
 type config struct {
-	broker           string
-	username         string
-	password         string
-	clientID         string
-	carTopic         string
-	carIDs           map[int]bool
-	events           map[string]bool
-	lowBatteryPct    int
-	powerScale       float64
-	mapStyle         mapStyle
-	postgres         string
-	dataDir          string
-	reportZone       *time.Location
-	sentryThreshold  int
-	sentryCapacity   map[int]float64
-	parkingDelay     time.Duration
-	geofences        map[string]bool
-	quiet            quietPolicy
-	standbyThreshold int
-	standbyMinAge    time.Duration
-	homeChargingIDs  map[int]bool
-	commandChats     map[string]bool
-	healthDelay      time.Duration
-	healthListen     string
-	healthWebhook    feishu
+	broker            string
+	username          string
+	password          string
+	clientID          string
+	carTopic          string
+	carIDs            map[int]bool
+	events            map[string]bool
+	lowBatteryPct     int
+	arrivalBatteryPct int
+	powerScale        float64
+	mapStyle          mapStyle
+	postgres          string
+	dataDir           string
+	reportZone        *time.Location
+	sentryThreshold   int
+	sentryCapacity    map[int]float64
+	parkingDelay      time.Duration
+	geofences         map[string]bool
+	quiet             quietPolicy
+	standbyThreshold  int
+	standbyMinAge     time.Duration
+	homeChargingIDs   map[int]bool
+	commandChats      map[string]bool
+	healthDelay       time.Duration
+	healthListen      string
+	healthWebhook     feishu
 }
 
 func loadFeishu() (feishu, error) {
@@ -149,6 +150,10 @@ func loadConfig() (config, error) {
 			return config{}, fmt.Errorf("LOW_BATTERY_PERCENT must be an integer from 1 to 99")
 		}
 		cfg.lowBatteryPct = percent
+	}
+	cfg.arrivalBatteryPct, err = integerEnv("NAVIGATION_LOW_BATTERY_PERCENT", 10, 0, 99)
+	if err != nil {
+		return config{}, err
 	}
 	cfg.carIDs, err = idListEnv("CAR_IDS")
 	if err != nil {

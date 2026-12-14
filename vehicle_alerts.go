@@ -194,6 +194,9 @@ type chargeWatch struct {
 	schedule       time.Time
 	status         string
 	statusAt       time.Time
+	powerKW        *float64
+	powerAt        time.Time
+	finishEstimate time.Time
 }
 
 func (c *chargeWatch) apply(field, value string, retained bool, now time.Time) {
@@ -227,6 +230,17 @@ func (c *chargeWatch) apply(field, value string, retained bool, now time.Time) {
 		}
 	case "scheduled_charging_start_time":
 		c.schedule, _ = time.Parse(time.RFC3339Nano, value)
+	case "charger_power":
+		c.powerKW = nonnegativeReading(value)
+		c.powerAt = time.Time{}
+		if !retained && c.powerKW != nil {
+			c.powerAt = now
+		}
+	case "time_to_full_charge":
+		c.finishEstimate = time.Time{}
+		if hours := nonnegativeReading(value); !retained && hours != nil && *hours > 0 && *hours <= 168 {
+			c.finishEstimate = now.Add(time.Duration(*hours * float64(time.Hour)))
+		}
 	}
 }
 

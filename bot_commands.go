@@ -56,7 +56,7 @@ func parseBotCommand(p *larkim.P2MessageReceiveV1, chats map[string]bool) (botCo
 	}
 	cmd := botCommand{messageID: *msg.MessageId, name: strings.TrimPrefix(fields[0], "/")}
 	switch cmd.name {
-	case "查车况", "最近行程", "本月电费":
+	case "查车况", "查充电", "最近行程", "本月电费":
 	default:
 		return botCommand{}, false
 	}
@@ -76,6 +76,7 @@ type vehicleSnapshot struct {
 	battery      *int
 	batteryAt    time.Time
 	ratedRangeKM *float64
+	charge       chargeWatch
 }
 
 func serveBotCommands(ctx context.Context, cfg config, app *feishuImages, db *sql.DB, snapshots func() ([]vehicleSnapshot, bool)) {
@@ -178,11 +179,18 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 		}
 		selected = map[int]bool{cmd.carID: true}
 	}
-	if cmd.name == "查车况" {
+	if cmd.name == "查车况" || cmd.name == "查充电" {
 		vehicles, connected := snapshots()
 		sort.Slice(vehicles, func(i, j int) bool { return vehicles[i].id < vehicles[j].id })
 		for _, car := range vehicles {
 			if len(selected) > 0 && !selected[car.id] {
+				continue
+			}
+			if cmd.name == "查充电" {
+				if len(card.Elements) > 0 {
+					card.Elements = append(card.Elements, cardElement{Tag: "hr"})
+				}
+				appendChargingProgress(&card, car, connected, now)
 				continue
 			}
 			label := vehicleStates[car.state]

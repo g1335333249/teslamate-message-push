@@ -64,15 +64,17 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 	fromRange, toRange := 420.0, 404.5
 	chargeFromRange := 210.5
 	wantDetails := map[string][]string{
-		driveStart:        {"开始时间　2026-12-10 08:23:45", "表显续航：420.0 km"},
-		driveEnd:          {"开始时间　2026-12-10 08:23:45", "结束时间　2026-12-10 09:23:45"},
-		chargeStart:       {"开始时间　2026-12-10 08:23:45", "表显续航", "420.0 km"},
-		chargeEnd:         {"开始时间　2026-12-10 08:23:45", "结束时间　2026-12-10 09:23:45", "210.5 → 404.5 km", "增加 194.0 km"},
-		chargeInterrupted: {"开始时间　2026-12-10 08:23:45", "中断时间　2026-12-10 09:23:45", "210.5 → 404.5 km"},
-		lowBattery:        {"表显续航", "420.0 km"},
-		updateAvailable:   {"表显续航", "420.0 km"},
-		sentryEnergy:      {"表显续航", "420.0 → 404.5 km", "减少 15.5 km"},
-		standbyDrain:      {"下降3%", "表显续航", "420.0 → 404.5 km", "减少 15.5 km"},
+		driveStart:           {"开始时间　2026-12-10 08:23:45", "表显续航：420.0 km"},
+		driveEnd:             {"开始时间　2026-12-10 08:23:45", "结束时间　2026-12-10 09:23:45"},
+		chargeStart:          {"开始时间　2026-12-10 08:23:45", "表显续航", "420.0 km"},
+		chargeEnd:            {"开始时间　2026-12-10 08:23:45", "结束时间　2026-12-10 09:23:45", "210.5 → 404.5 km", "增加 194.0 km"},
+		chargeInterrupted:    {"开始时间　2026-12-10 08:23:45", "中断时间　2026-12-10 09:23:45", "210.5 → 404.5 km"},
+		chargePowerDrop:      {"20.0 kW", "9.0 kW", "观测时间　2026-12-10 08:23:45"},
+		navigationLowBattery: {"预计到达电量", "剩余 12.5 km", "约 15 分钟"},
+		lowBattery:           {"表显续航", "420.0 km"},
+		updateAvailable:      {"表显续航", "420.0 km"},
+		sentryEnergy:         {"表显续航", "420.0 → 404.5 km", "减少 15.5 km"},
+		standbyDrain:         {"下降3%", "表显续航", "420.0 → 404.5 km", "减少 15.5 km"},
 	}
 	cases := []struct {
 		kind, palette, title, detail string
@@ -83,6 +85,8 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 		{parkingSafety, "orange", "", "车辆未锁"}, {tirePressure, "red", "", "2.20 bar"},
 		{geofenceChange, "turquoise", "到达地点", "到达 · 家"},
 		{standbyDrain, "orange", "", "哨兵关闭期间"},
+		{chargePowerDrop, "orange", "", "3 分钟"},
+		{navigationLowBattery, "red", "", "导航目的地　家"},
 	}
 	if len(cases) != len(eventTitles) {
 		t.Fatal("add a delivery assertion for each vehicle event")
@@ -148,6 +152,11 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 				item.tires = []tireAlert{{wheel: "左前轮", pressure: &pressure}}
 			case geofenceChange:
 				item.fence = &geofenceAlert{arrived: "家"}
+			case chargePowerDrop:
+				item.powerDrop = &chargingPowerDrop{referenceKW: 20, currentKW: 9, duration: 3 * time.Minute}
+			case navigationLowBattery:
+				arrival, km, minutes := 8.0, 12.5, 15.0
+				item.navigation = &activeNavigation{name: "家", arrival: &arrival, km: &km, minutes: &minutes}
 			}
 			if err := newFeishu(server.URL, "").sendEvent(t.Context(), item, mapStyle{lowWhKM: 150, highWhKM: 220}); err != nil {
 				t.Fatal(err)

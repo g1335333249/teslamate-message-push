@@ -30,6 +30,22 @@ func formatVehicleAlert(item event) feishuCard {
 	if item.fence != nil {
 		return formatGeofenceCard(item.vehicleName(), *item.fence)
 	}
+	if item.navigation != nil && item.navigation.arrival != nil {
+		return formatNavigationBatteryAlert(item)
+	}
+	if item.powerDrop != nil {
+		card := newTeslaMateCard(eventTitles[chargePowerDrop], "orange")
+		card.Elements = append(card.Elements,
+			cardElement{Tag: "div", Text: plain(item.vehicleName())},
+			metricRow(
+				metricColumn("本次充电参考功率", fmt.Sprintf("%.1f kW", item.powerDrop.referenceKW), ""),
+				metricColumn("最近上报功率", fmt.Sprintf("%.1f kW", item.powerDrop.currentKW), ""),
+			),
+			cardNote("已观测持续约 "+formatDurationMinutes(int(item.powerDrop.duration/time.Minute))+"。功率变化也可能来自车辆调节或充电桩限流。"),
+		)
+		appendEventTime(&card, "观测时间", item.occurredAt, item.zone)
+		return card
+	}
 	palette := "blue"
 	switch item.kind {
 	case chargeEnd:
@@ -75,6 +91,25 @@ func formatVehicleAlert(item event) feishuCard {
 			Tag: "markdown", Content: fmt.Sprintf("表显续航　**%.1f km**", *item.ratedRangeKM),
 		})
 	}
+	return card
+}
+
+func formatNavigationBatteryAlert(item event) feishuCard {
+	card := newTeslaMateCard(eventTitles[navigationLowBattery], "red")
+	nav := item.navigation
+	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(item.vehicleName())})
+	if nav.name != "" {
+		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("导航目的地　" + nav.name)})
+	}
+	var remaining []string
+	if nav.km != nil {
+		remaining = append(remaining, fmt.Sprintf("剩余 %.1f km", *nav.km))
+	}
+	if nav.minutes != nil {
+		remaining = append(remaining, fmt.Sprintf("约 %.0f 分钟", *nav.minutes))
+	}
+	card.Elements = append(card.Elements, metricText("预计到达电量", fmt.Sprintf("%g%%", *nav.arrival), strings.Join(remaining, " · ")))
+	appendEventTime(&card, "观测时间", item.occurredAt, item.zone)
 	return card
 }
 

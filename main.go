@@ -227,11 +227,17 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 
 	trackTrips := cfg.eventEnabled(driveStart) || cfg.eventEnabled(driveEnd)
 	trackCharges := cfg.eventEnabled(chargeEnd) || cfg.eventEnabled(chargeInterrupted)
+	trackPowerDrop := cfg.eventEnabled(chargePowerDrop)
+	arrivalThreshold := 0
+	if cfg.eventEnabled(navigationLowBattery) {
+		arrivalThreshold = cfg.arrivalBatteryPct
+	}
 	trackParking := cfg.eventEnabled(parkingSafety)
 	trackTires := cfg.eventEnabled(tirePressure)
 	fields := append([]string(nil), vehicleTopics...)
 	tracker := tracker{cars: make(map[int]*vehicle), mapPages: cfg.mapStyle.pages, threshold: cfg.lowBatteryPct, trackTrips: trackTrips,
-		powerScale: cfg.powerScale, trackCharges: trackCharges, trackLive: cfg.mapStyle.pages != nil && cfg.eventEnabled(driveStart)}
+		powerScale: cfg.powerScale, trackCharges: trackCharges, trackLive: cfg.mapStyle.pages != nil && cfg.eventEnabled(driveStart),
+		arrivalThreshold: arrivalThreshold, trackPowerDrop: trackPowerDrop}
 	if tracker.trackLive {
 		defer func() {
 			trackerMu.Lock()
@@ -245,8 +251,14 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			}
 		}()
 	}
-	if trackCharges {
-		fields = append(fields, "charging_state", "charge_limit_soc", "charge_energy_added", "scheduled_charging_start_time", "plugged_in")
+	if trackCharges || trackPowerDrop || len(cfg.commandChats) > 0 {
+		fields = append(fields, chargeTopics...)
+	}
+	if trackPowerDrop || len(cfg.commandChats) > 0 {
+		fields = append(fields, "charger_power")
+	}
+	if len(cfg.commandChats) > 0 {
+		fields = append(fields, "time_to_full_charge")
 	}
 	if trackParking {
 		tracker.parkingDelay = cfg.parkingDelay
@@ -279,7 +291,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	if cfg.eventEnabled(driveEnd) || tracker.trackLive {
 		fields = append(fields, "speed")
 	}
-	if tracker.trackLive {
+	if tracker.trackLive || arrivalThreshold > 0 {
 		fields = append(fields, activeRouteTopic)
 	}
 	if len(cfg.commandChats) > 0 {
@@ -288,7 +300,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			defer trackerMu.Unlock()
 			vehicles := make([]vehicleSnapshot, 0, len(tracker.cars))
 			for _, car := range tracker.cars {
-				vehicles = append(vehicles, vehicleSnapshot{id: car.id, name: car.name, state: car.state, battery: car.battery, batteryAt: car.batteryAt, ratedRangeKM: car.ratedRangeKM})
+				vehicles = append(vehicles, vehicleSnapshot{id: car.id, name: car.name, state: car.state, battery: car.battery, batteryAt: car.batteryAt, ratedRangeKM: car.ratedRangeKM, charge: car.charge})
 			}
 			return vehicles, health.healthy(healthMQTT)
 		}
@@ -386,8 +398,10 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 				car.ratedRangeKM, car.odometerKM = nil, nil
 				car.lastSpeed, car.lastSpeedAt = nil, time.Time{}
 				car.navigation = nil
+				car.navigationAt = time.Time{}
 				car.parking = parkingWatch{notified: car.parking.notified}
 				car.charge = chargeWatch{}
+				car.powerWatch = chargingPowerWatch{notified: car.powerWatch.notified}
 				car.tires = tireWatch{}
 				car.geofence = nil
 				if car.active != nil {

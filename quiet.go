@@ -66,7 +66,7 @@ func parseQuietHours(raw string) (quietHours, error) {
 
 func (q quietPolicy) action(kind string, carID int, t time.Time) string {
 	switch kind {
-	case parkingSafety, tirePressure, chargeInterrupted, lowBattery, sentryEnergy, standbyDrain:
+	case parkingSafety, tirePressure, chargeInterrupted, lowBattery, navigationLowBattery, sentryEnergy, standbyDrain:
 		return ""
 	}
 	hours, overridden := q.cars[carID]

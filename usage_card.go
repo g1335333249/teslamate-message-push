@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"fmt"
 	"math"
 	"strings"
@@ -45,6 +46,7 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("未找到所选车辆。")})
 	}
 	var showAllocationNote, showSentryNote, showCostNote, showChargeGroups bool
+	var showCapacityNote bool
 	for i, row := range rows {
 		if i > 0 {
 			card.Elements = append(card.Elements, cardElement{Tag: "hr"})
@@ -89,6 +91,9 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 		}
 		showAllocationNote = showAllocationNote || row.drives > 0 || row.charges > 0
 		showSentryNote = showSentryNote || points > 0
+		if row.battery != nil && appendBatteryUsage(&card, w, *row.battery) {
+			showCapacityNote = true
+		}
 	}
 	var notes []string
 	if showAllocationNote {
@@ -102,6 +107,9 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 	}
 	if showChargeGroups {
 		notes = append(notes, "分类统计已结束的充电。均价只计入同时有费用和用电量的记录，金额沿用 TeslaMate 记录的币种。")
+	}
+	if showCapacityNote {
+		notes = append(notes, "可用容量由充电末次的额定续航、可用电量和车辆效率估算，受温度及采样影响。")
 	}
 	if len(notes) > 0 {
 		card.Elements = append(card.Elements, cardNote(strings.Join(notes, " ")))
@@ -227,6 +235,7 @@ func parkingRangeDetail(total parkingDrainTotal) string {
 }
 
 func sampleUsageReport(now time.Time) feishuCard {
+	window := latestReport(monthly, now)
 	row := vehicleUsage{
 		id: 1, name: "示例车辆 · 演示数据", drives: 32, distanceDrives: 32, energyDrives: 32,
 		distanceKM: 386.42, drivingSeconds: (11*60 + 28) * 60,
@@ -234,6 +243,15 @@ func sampleUsageReport(now time.Time) feishuCard {
 		charges: 3, energyCharges: 3, chargedKWh: 48.2, costCharges: 3, chargeCost: 53.4,
 		sentryDrain:  parkingDrainTotal{points: 3, rangePoints: 3, rangeKM: -15.5},
 		standbyDrain: parkingDrainTotal{points: 4, rangePoints: 4, rangeKM: -20},
+		battery: &batteryUsage{
+			firstAt: sql.NullTime{Time: window.start.Add(2 * time.Hour), Valid: true},
+			lastAt:  sql.NullTime{Time: window.end.Add(-3 * time.Hour), Valid: true},
+			first:   sql.Null[int]{V: 84, Valid: true}, last: sql.Null[int]{V: 67, Valid: true},
+			min: sql.Null[int]{V: 28, Valid: true}, max: sql.Null[int]{V: 89, Valid: true},
+			usable:     sql.Null[int]{V: 65, Valid: true},
+			firstRange: sql.NullFloat64{Float64: 329.5, Valid: true}, lastRange: sql.NullFloat64{Float64: 262.1, Valid: true},
+			capacity: sql.NullFloat64{Float64: 59.1, Valid: true}, capacitySamples: 8,
+		},
 		chargingKinds: []chargeGroup{
 			{category: "home", sessions: 2, metered: 2, priced: 2, paired: 2, added: 30.2, cost: 21, delta: 3, pricedKWh: 33.2, matchedCost: 21},
 			{category: "supercharger", sessions: 1, metered: 1, priced: 1, added: 18, cost: 32.4, pricedKWh: 18, matchedCost: 32.4},
@@ -241,6 +259,6 @@ func sampleUsageReport(now time.Time) feishuCard {
 	}
 	previous := vehicleUsage{id: 1, drives: 24, energyDrives: 24, distanceDrives: 24,
 		distanceKM: 338.22, energyDistanceKM: 338.22, energyWithDistanceKWh: 59.19}
-	return formatUsageReport(latestReport(monthly, now), []vehicleUsage{row}, map[int]int{1: 3}, map[int]float64{1: 60},
+	return formatUsageReport(window, []vehicleUsage{row}, map[int]int{1: 3}, map[int]float64{1: 60},
 		newUsageComparison([]vehicleUsage{previous}, map[int]int{1: 5}))
 }

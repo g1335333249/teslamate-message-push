@@ -21,6 +21,7 @@ type vehicleUsage struct {
 	chargeCost                                          float64
 	sentryDrain, standbyDrain                           parkingDrainTotal
 	chargingKinds                                       []chargeGroup
+	battery                                             *batteryUsage
 }
 
 func openTeslaMateDB(dsn string) (*sql.DB, error) {

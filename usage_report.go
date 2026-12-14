@@ -170,6 +170,20 @@ func sendUsageReport(ctx context.Context, cfg config, store *usageStore, db *sql
 		}
 		comparison = newUsageComparison(previousRows, previousPoints)
 	}
+	batteryCtx, stopBattery := context.WithTimeout(ctx, 8*time.Second)
+	batteries, err := readBatteryUsage(batteryCtx, db, w, cfg.carIDs)
+	stopBattery()
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("read battery metrics for %s report: %v", w.kind, err)
+		}
+	} else {
+		for i := range rows {
+			if battery, ok := batteries[rows[i].id]; ok {
+				rows[i].battery = &battery
+			}
+		}
+	}
 	card := formatUsageReport(w, rows, parkingDrainPoints(sentry), cfg.sentryCapacity, comparison)
 	appendQuietDigest(&card, quiet, rows)
 	if err := destination.sendCard(ctx, card); err != nil {
