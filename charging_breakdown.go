@@ -77,6 +77,10 @@ func appendChargeGroups(card *feishuCard, groups []chargeGroup) {
 		return
 	}
 	card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: "**充电费用拆分**"})
+	var total float64
+	for _, group := range groups {
+		total += group.cost
+	}
 	for _, group := range groups {
 		parts := []string{fmt.Sprintf("%d 次", group.sessions)}
 		if group.metered > 0 {
@@ -84,6 +88,9 @@ func appendChargeGroups(card *feishuCard, groups []chargeGroup) {
 		}
 		if group.priced > 0 {
 			parts = append(parts, fmt.Sprintf("费用 %.2f（%d/%d 次）", group.cost, group.priced, group.sessions))
+			if total > 0 {
+				parts = append(parts, fmt.Sprintf("已记费用占比 %.1f%%", 100*group.cost/total))
+			}
 		} else {
 			parts = append(parts, "暂无费用")
 		}

@@ -21,7 +21,7 @@ func formatVehicleAlert(item event) feishuCard {
 	if item.kind == standbyDrain && item.sentry != nil {
 		card := formatSentryAlert(item.vehicleName(), *item.sentry)
 		card.Header.Title = *plain("TeslaMate · " + eventTitles[standbyDrain])
-		card.Elements[len(card.Elements)-1] = cardNote("哨兵关闭期间观测到的停车掉电 · 已观测 " + formatDurationMinutes(int(item.sentry.duration/time.Minute)))
+		card.Elements[len(card.Elements)-1] = cardNote("哨兵关闭期间观测到的停车掉电")
 		return card
 	}
 	if item.charge != nil {
@@ -30,7 +30,7 @@ func formatVehicleAlert(item event) feishuCard {
 	if item.fence != nil {
 		return formatGeofenceCard(item.vehicleName(), *item.fence)
 	}
-	if item.navigation != nil && item.navigation.arrival != nil {
+	if item.kind == navigationLowBattery && item.navigation != nil && item.navigation.arrival != nil {
 		return formatNavigationBatteryAlert(item)
 	}
 	if item.powerDrop != nil {
@@ -43,6 +43,16 @@ func formatVehicleAlert(item event) feishuCard {
 			),
 			cardNote("已观测持续约 "+formatDurationMinutes(int(item.powerDrop.duration/time.Minute))+"。功率变化也可能来自车辆调节或充电桩限流。"),
 		)
+		appendEventTime(&card, "观测时间", item.occurredAt, item.zone)
+		return card
+	}
+	if item.kind == loggerHealth {
+		title, color := "车辆采集异常", "red"
+		if item.recovered {
+			title, color = "车辆采集恢复", "green"
+		}
+		card := newTeslaMateCard(title, color)
+		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(item.vehicleName())})
 		appendEventTime(&card, "观测时间", item.occurredAt, item.zone)
 		return card
 	}
@@ -67,7 +77,14 @@ func formatVehicleAlert(item event) feishuCard {
 	case chargeEnd:
 		appendEventTime(&card, "结束时间", item.occurredAt, item.zone)
 	}
+	if item.kind == updateAvailable && item.software.line() != "" {
+		if item.software.progress != "" {
+			card.Header.Title = *plain("TeslaMate · 软件更新进度")
+		}
+		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(item.software.line())})
+	}
 	if item.kind == parkingSafety {
+		appendEventTime(&card, "检查时间", item.observedAt, item.zone)
 		card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: "**" + strings.Join(item.parking, " · ") + "**"})
 		return card
 	}
@@ -79,6 +96,14 @@ func formatVehicleAlert(item event) feishuCard {
 			}
 			card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: "**" + alert.wheel + "**　" + pressure})
 		}
+		return card
+	}
+	if item.kind == chargeStart && item.progress != nil {
+		at := item.occurredAt
+		if item.zone != nil {
+			at = at.In(item.zone)
+		}
+		appendChargeReadings(&card, vehicleSnapshot{battery: item.battery, ratedRangeKM: item.ratedRangeKM, charge: *item.progress}, true, true, at)
 		return card
 	}
 	if item.battery != nil {
@@ -96,8 +121,13 @@ func formatVehicleAlert(item event) feishuCard {
 
 func formatNavigationBatteryAlert(item event) feishuCard {
 	card := newTeslaMateCard(eventTitles[navigationLowBattery], "red")
-	nav := item.navigation
 	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(item.vehicleName())})
+	appendNavigation(&card, item.navigation)
+	appendEventTime(&card, "观测时间", item.occurredAt, item.zone)
+	return card
+}
+
+func appendNavigation(card *feishuCard, nav *activeNavigation) {
 	if nav.name != "" {
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("导航目的地　" + nav.name)})
 	}
@@ -108,9 +138,11 @@ func formatNavigationBatteryAlert(item event) feishuCard {
 	if nav.minutes != nil {
 		remaining = append(remaining, fmt.Sprintf("约 %.0f 分钟", *nav.minutes))
 	}
-	card.Elements = append(card.Elements, metricText("预计到达电量", fmt.Sprintf("%g%%", *nav.arrival), strings.Join(remaining, " · ")))
-	appendEventTime(&card, "观测时间", item.occurredAt, item.zone)
-	return card
+	if nav.arrival != nil {
+		card.Elements = append(card.Elements, metricText("预计到达电量", fmt.Sprintf("%g%%", *nav.arrival), strings.Join(remaining, " · ")))
+	} else if len(remaining) > 0 {
+		card.Elements = append(card.Elements, cardNote(strings.Join(remaining, " · ")))
+	}
 }
 
 func appendEventTime(card *feishuCard, label string, at time.Time, zone *time.Location) {
@@ -155,6 +187,11 @@ func formatChargeCard(name, kind string, summary chargeSummary, zone *time.Locat
 	if reason != "" {
 		card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: "**" + reason + "**"})
 	}
+	appendChargeMetrics(&card, summary)
+	return card
+}
+
+func appendChargeMetrics(card *feishuCard, summary chargeSummary) {
 	battery, target := "暂无读数", ""
 	if summary.to != nil {
 		battery = fmt.Sprintf("%d%%", *summary.to)
@@ -170,15 +207,17 @@ func formatChargeCard(name, kind string, summary chargeSummary, zone *time.Locat
 		added = fmt.Sprintf("%.2f kWh", *summary.added)
 	}
 	if summary.duration > 0 {
-		duration = "用时 " + formatDurationMinutes(int(summary.duration.Round(time.Minute)/time.Minute))
+		duration = "用时 " + durationLabel(summary.duration)
 	}
 	card.Elements = append(card.Elements, metricRow(metricColumn("电量变化", battery, target), metricColumn("充入电量", added, duration)))
 	value, detail := ratedRangeChange(summary.startRangeKM, summary.endRangeKM)
 	card.Elements = append(card.Elements, metricText("表显续航", value, detail))
-	if summary.cost != nil {
-		card.Elements = append(card.Elements, cardNote(fmt.Sprintf("TeslaMate 记录充电费用 %.2f", *summary.cost)))
+	if summary.used != nil && summary.added != nil && *summary.used >= *summary.added && *summary.used > 0 {
+		card.Elements = append(card.Elements, metricRow(metricColumn("充电效率", fmt.Sprintf("%.1f%%", 100**summary.added / *summary.used), ""), metricColumn("充电损耗", fmt.Sprintf("%.2f kWh", *summary.used-*summary.added), "")))
 	}
-	return card
+	if summary.cost != nil {
+		card.Elements = append(card.Elements, metricText("本次充电费用", fmt.Sprintf("%.2f", *summary.cost), ""))
+	}
 }
 
 func formatGeofenceCard(name string, alert geofenceAlert) feishuCard {
@@ -205,6 +244,16 @@ func formatSentryAlert(name string, alert sentryAlert) feishuCard {
 	highlight := fmt.Sprintf("**下降%d%%**", points)
 	if alert.capacity > 0 {
 		highlight += fmt.Sprintf("　·　估算耗电 **%.2f kWh**", alert.capacity*float64(points)/100)
+	}
+	if alert.duration > 0 {
+		total := alert.total
+		if total == 0 {
+			total = points
+		}
+		highlight += fmt.Sprintf("\n已观测 %s · 累计下降 %d%%", durationLabel(alert.duration), total)
+		if alert.duration >= time.Minute {
+			highlight += fmt.Sprintf(" · 平均 %.2f%%/小时", float64(total)/alert.duration.Hours())
+		}
 	}
 	value, detail := ratedRangeChange(alert.fromRangeKM, alert.toRangeKM)
 	card.Elements = []cardElement{

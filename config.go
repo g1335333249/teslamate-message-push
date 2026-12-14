@@ -21,6 +21,9 @@ type config struct {
 	carIDs            map[int]bool
 	events            map[string]bool
 	lowBatteryPct     int
+	rangeBands        rangeThresholds
+	newCapacity       map[int]float64
+	prices            costSettings
 	arrivalBatteryPct int
 	powerScale        float64
 	mapStyle          mapStyle
@@ -37,6 +40,7 @@ type config struct {
 	homeChargingIDs   map[int]bool
 	commandChats      map[string]bool
 	helpAliases       []string
+	store             *usageStore
 	healthDelay       time.Duration
 	healthListen      string
 	healthWebhook     feishu
@@ -105,18 +109,30 @@ func loadConfig() (config, error) {
 		}
 		cfg.sentryThreshold = value
 	}
-	if raw := strings.TrimSpace(os.Getenv("SENTRY_BATTERY_KWH")); raw != "" {
-		cfg.sentryCapacity = make(map[int]float64)
-		for entry := range strings.SplitSeq(raw, ",") {
-			idRaw, capacityRaw, _ := strings.Cut(entry, ":")
-			id, idErr := strconv.Atoi(strings.TrimSpace(idRaw))
-			capacity, capacityErr := strconv.ParseFloat(strings.TrimSpace(capacityRaw), 64)
-			if idErr != nil || id <= 0 || capacityErr != nil || math.IsNaN(capacity) || math.IsInf(capacity, 0) || capacity <= 0 {
-				return config{}, fmt.Errorf("SENTRY_BATTERY_KWH must contain car ID and positive usable capacity pairs, such as 1:60,2:75")
+	for name, dest := range map[string]*map[int]float64{"SENTRY_BATTERY_KWH": &cfg.sentryCapacity, "BATTERY_NEW_KWH": &cfg.newCapacity} {
+		if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+			*dest = make(map[int]float64)
+			for entry := range strings.SplitSeq(raw, ",") {
+				idRaw, capacityRaw, _ := strings.Cut(entry, ":")
+				id, idErr := strconv.Atoi(strings.TrimSpace(idRaw))
+				capacity, capacityErr := strconv.ParseFloat(strings.TrimSpace(capacityRaw), 64)
+				if idErr != nil || id <= 0 || capacityErr != nil || math.IsNaN(capacity) || math.IsInf(capacity, 0) || capacity <= 0 {
+					return config{}, fmt.Errorf("%s must contain car ID and positive usable capacity pairs, such as 1:60,2:75", name)
+				}
+				(*dest)[id] = capacity
 			}
-			cfg.sentryCapacity[id] = capacity
 		}
 	}
+	for name, dest := range map[string]*float64{"ELECTRICITY_PRICE_PER_KWH": &cfg.prices.electric, "FUEL_L_PER_100KM": &cfg.prices.liters, "FUEL_PRICE_PER_L": &cfg.prices.fuel} {
+		if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+			value, err := strconv.ParseFloat(raw, 64)
+			if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+				return config{}, fmt.Errorf("%s must be a nonnegative number", name)
+			}
+			*dest = value
+		}
+	}
+
 	style, err := loadMapStyle()
 	if err != nil {
 		return config{}, err
@@ -155,6 +171,10 @@ func loadConfig() (config, error) {
 		cfg.lowBatteryPct = percent
 	}
 	cfg.arrivalBatteryPct, err = integerEnv("NAVIGATION_LOW_BATTERY_PERCENT", 10, 0, 99)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.rangeBands, err = parseRangeThresholds(os.Getenv("RANGE_ACHIEVEMENT_THRESHOLDS"))
 	if err != nil {
 		return config{}, err
 	}

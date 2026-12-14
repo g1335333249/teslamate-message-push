@@ -55,9 +55,13 @@ func (w *chargingPowerWatch) observe(car *vehicle, field string, now time.Time) 
 
 func appendChargingProgress(card *feishuCard, car vehicleSnapshot, connected bool, now time.Time) {
 	c := car.charge
-	charging := car.state == "charging" && (c.status == "" || c.status == "Charging" || c.status == "Starting")
+	charging := connected && !car.offline && (c.plugged == nil || *c.plugged) && car.state == "charging" && (c.status == "" || c.status == "Charging" || c.status == "Starting")
 	status := "充电状态未知"
 	switch {
+	case !connected:
+		status = "MQTT 已断线"
+	case car.offline || car.state == "offline":
+		status = "车辆离线"
 	case charging:
 		status = "充电中"
 	case c.plugged != nil && !*c.plugged:
@@ -74,16 +78,28 @@ func appendChargingProgress(card *feishuCard, car vehicleSnapshot, connected boo
 		status = "已插枪"
 	}
 	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(displayCar(car.id, car.name) + " · " + status)})
-	battery := "暂无读数"
-	var batteryDetail []string
-	if car.battery != nil {
-		battery = fmt.Sprintf("%d%%", *car.battery)
+	appendChargeReadings(card, car, charging, connected && !car.offline && car.state != "offline", now)
+}
+
+func appendChargeReadings(card *feishuCard, car vehicleSnapshot, charging, connected bool, now time.Time) {
+	c := car.charge
+	if !connected {
+		if car.battery != nil {
+			card.Elements = append(card.Elements, cardNote(fmt.Sprintf("上次电量 %d%%", *car.battery)))
+		}
+		appendEventTime(card, "电量记录", car.batteryAt, now.Location())
+		return
 	}
-	if c.target != nil {
+	if car.battery != nil {
+		card.Elements = append(card.Elements, chargeBar(car.battery, c.target))
+	}
+	rated := "暂无读数"
+	var batteryDetail []string
+	if c.target != nil && car.battery == nil {
 		batteryDetail = append(batteryDetail, fmt.Sprintf("目标 %d%%", *c.target))
 	}
 	if car.ratedRangeKM != nil {
-		batteryDetail = append(batteryDetail, fmt.Sprintf("表显续航 %.1f km", *car.ratedRangeKM))
+		rated = fmt.Sprintf("%.1f km", *car.ratedRangeKM)
 	}
 	power, powerAt := "暂无读数", ""
 	if charging && c.powerKW != nil {
@@ -93,15 +109,18 @@ func appendChargingProgress(card *feishuCard, car vehicleSnapshot, connected boo
 		}
 	}
 	card.Elements = append(card.Elements, metricRow(
-		metricColumn("最近上报电量", battery, strings.Join(batteryDetail, "\n")),
+		metricColumn("表显续航", rated, strings.Join(batteryDetail, "\n")),
 		metricColumn("最近上报充电功率", power, powerAt),
 	))
+	if charging && c.voltage != nil && c.current != nil {
+		card.Elements = append(card.Elements, cardNote(fmt.Sprintf("%.0f V · %.1f A", *c.voltage, *c.current)))
+	}
 	if charging && c.energy != nil {
 		card.Elements = append(card.Elements, cardNote(fmt.Sprintf("最近上报充入量 %.2f kWh", *c.energy)))
 	}
 	if connected && charging && c.finishEstimate.After(now) && (c.target == nil || car.battery == nil || *car.battery < *c.target) {
 		minutes := int(math.Ceil(c.finishEstimate.Sub(now).Minutes()))
-		card.Elements = append(card.Elements, cardNote("预计达到目标 "+c.finishEstimate.In(now.Location()).Format("01-02 15:04")+" · 约剩 "+formatDurationMinutes(minutes)))
+		card.Elements = append(card.Elements, metricText("预计达到目标", c.finishEstimate.In(now.Location()).Format("01-02 15:04"), "约剩 "+formatDurationMinutes(minutes)))
 	}
 	if c.schedule.After(now) && (c.plugged == nil || *c.plugged) {
 		card.Elements = append(card.Elements, cardNote("预约开始 "+c.schedule.In(now.Location()).Format("01-02 15:04")))

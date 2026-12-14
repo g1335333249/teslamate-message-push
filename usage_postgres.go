@@ -10,6 +10,7 @@ import (
 )
 
 type vehicleUsage struct {
+	insights                                            []cardElement
 	id                                                  int
 	name                                                string
 	drives, distanceDrives, energyDrives                int
@@ -80,12 +81,12 @@ func addChargeDetails(ctx context.Context, db *sql.DB, carID int, summary *charg
 		started = summary.start.UTC()
 	}
 	var from, to sql.Null[int]
-	var added, cost sql.Null[float64]
+	var added, cost, used sql.Null[float64]
 	var startRange, endRange sql.NullFloat64
 	var startedAt, endedAt time.Time
 	var seconds float64
 	err := db.QueryRowContext(ctx, `
-SELECT start_battery_level, end_battery_level, charge_energy_added, cost,
+SELECT start_battery_level, end_battery_level, charge_energy_added, cost,charge_energy_used,
        start_rated_range_km, end_rated_range_km, start_date, end_date,
        extract(epoch FROM end_date - start_date)::double precision
 FROM charging_processes
@@ -93,7 +94,7 @@ WHERE car_id = $1
   AND end_date BETWEEN $2::timestamp - interval '45 seconds' AND $2::timestamp + interval '5 seconds'
   AND ($3::timestamp IS NULL OR start_date BETWEEN $3::timestamp - interval '45 seconds' AND $3::timestamp + interval '5 seconds')
 ORDER BY abs(extract(epoch FROM end_date - $2::timestamp)), id DESC
-LIMIT 1`, carID, summary.end.UTC(), started).Scan(&from, &to, &added, &cost, &startRange, &endRange, &startedAt, &endedAt, &seconds)
+LIMIT 1`, carID, summary.end.UTC(), started).Scan(&from, &to, &added, &cost, &used, &startRange, &endRange, &startedAt, &endedAt, &seconds)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -108,6 +109,9 @@ LIMIT 1`, carID, summary.end.UTC(), started).Scan(&from, &to, &added, &cost, &st
 	}
 	if added.Valid && added.V >= 0 {
 		summary.added = &added.V
+	}
+	if used.Valid {
+		summary.used = &used.V
 	}
 	if cost.Valid {
 		summary.cost = &cost.V

@@ -32,7 +32,7 @@ func openUsageStore(dir string) (*usageStore, error) {
 		return nil, err
 	}
 	if err := db.Update(func(tx *bolt.Tx) error {
-		for _, name := range [][]byte{sentryBucket, standbyBucket, sentReportsBucket, quietBucket, tripMapsBucket} {
+		for _, name := range [][]byte{sentryBucket, standbyBucket, sentReportsBucket, quietBucket, tripMapsBucket, outboxBucket} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
 			}
@@ -46,15 +46,16 @@ func openUsageStore(dir string) (*usageStore, error) {
 }
 
 func (s *usageStore) recordQuiet(item event) error {
+	return s.db.Update(func(tx *bolt.Tx) error { return recordQuietTx(tx, item) })
+}
+func recordQuietTx(tx *bolt.Tx, item event) error {
 	key := append(sentryKey(item.observedAt, item.carID), item.kind...)
-	return s.db.Update(func(tx *bolt.Tx) error {
-		bucket := tx.Bucket(quietBucket)
-		var count uint64 = 1
-		if previous := bucket.Get(key); previous != nil {
-			count += binary.BigEndian.Uint64(previous)
-		}
-		return bucket.Put(key, binary.BigEndian.AppendUint64(nil, count))
-	})
+	bucket := tx.Bucket(quietBucket)
+	var count uint64 = 1
+	if previous := bucket.Get(key); previous != nil {
+		count += binary.BigEndian.Uint64(previous)
+	}
+	return bucket.Put(key, binary.BigEndian.AppendUint64(nil, count))
 }
 
 func (s *usageStore) quietTotals(w reportWindow, selected map[int]bool) (map[quietCount]int, error) {

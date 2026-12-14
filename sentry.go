@@ -24,7 +24,7 @@ type sentryWatch struct {
 	battery                       *int
 	ratedRangeKM                  *float64
 	armedAt                       time.Time
-	floor, notifiedAt             int
+	floor, notifiedAt, baseline   int
 	floorRangeKM, notifiedRangeKM *float64
 	hasBaseline                   bool
 	startedAt                     time.Time
@@ -76,6 +76,7 @@ func (w *sentryWatch) apply(field, value string, retained bool, now time.Time) {
 			if !w.hasBaseline {
 				w.startedAt = now
 			}
+			w.baseline = *w.battery
 			w.floor, w.notifiedAt, w.hasBaseline = *w.battery, *w.battery, true
 			w.floorRangeKM, w.notifiedRangeKM = w.ratedRangeKM, w.ratedRangeKM
 		}
@@ -122,7 +123,7 @@ func (w *sentryWatch) commit(now time.Time, store *usageStore, carID, threshold 
 		return nil, nil
 	}
 	alert := &sentryAlert{
-		from: w.notifiedAt, to: w.floor, duration: now.Sub(w.startedAt),
+		total: w.baseline - w.floor, from: w.notifiedAt, to: w.floor, duration: now.Sub(w.startedAt),
 		fromRangeKM: w.notifiedRangeKM, toRangeKM: w.floorRangeKM,
 	}
 	w.notifiedAt, w.notifiedRangeKM, w.alerted = w.floor, w.floorRangeKM, w.standby
@@ -130,7 +131,7 @@ func (w *sentryWatch) commit(now time.Time, store *usageStore, carID, threshold 
 }
 
 type sentryAlert struct {
-	from, to               int
+	from, to, total        int
 	fromRangeKM, toRangeKM *float64
 	capacity               float64
 	duration               time.Duration

@@ -105,18 +105,16 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	var background sync.WaitGroup
 	var trackerMu sync.Mutex
 	reportsEnabled := cfg.postgres != ""
+	commands := len(cfg.commandChats) > 0
 	sentryEnabled := cfg.eventEnabled(sentryEnergy)
 	standbyEnabled := cfg.eventEnabled(standbyDrain)
-	trackSentry := reportsEnabled || sentryEnabled
-	trackStandby := reportsEnabled || standbyEnabled
-	var store *usageStore
-	if trackSentry || trackStandby || cfg.quiet.digestEnabled() || cfg.mapStyle.pages != nil {
-		var err error
-		store, err = openUsageStore(cfg.dataDir)
-		if err != nil {
-			return fmt.Errorf("open local usage database: %w", err)
-		}
+	trackSentry := reportsEnabled || sentryEnabled || commands
+	trackStandby := reportsEnabled || standbyEnabled || commands
+	store, err := openUsageStore(cfg.dataDir)
+	if err != nil {
+		return fmt.Errorf("open local usage database: %w", err)
 	}
+	cfg.store = store
 	if cfg.mapStyle.pages != nil {
 		cfg.mapStyle.pages.store = store
 		cfg.mapStyle.pages.zone = cfg.reportZone
@@ -175,57 +173,16 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			defer background.Done()
 			runUsageReports(ctx, cfg, store, db, destination, activated, health)
 		}()
-		log.Printf("daily summaries scheduled at 10:00 in %s", cfg.reportZone)
+		log.Printf("usage reports scheduled at 10:00 in %s", cfg.reportZone)
 	}
-	pending := make(chan event, 128)
+	outbox := newEventOutbox(store, destination.webhook)
 	background.Add(1)
 	go func() {
 		defer background.Done()
-		for ctx.Err() == nil {
-			select {
-			case <-ctx.Done():
-				return
-			case item := <-pending:
-				if item.charge != nil {
-					if db != nil {
-						queryCtx, cancelQuery := context.WithTimeout(ctx, 2*time.Second)
-						err := addChargeDetails(queryCtx, db, item.carID, item.charge)
-						cancelQuery()
-						if err != nil && ctx.Err() == nil {
-							log.Printf("read charging session for car %d: %v", item.carID, err)
-						}
-					}
-					if item.charge.interrupted() && cfg.eventEnabled(chargeInterrupted) {
-						item.kind = chargeInterrupted
-					} else if !cfg.eventEnabled(chargeEnd) {
-						continue
-					}
-				}
-				switch cfg.quiet.action(item.kind, item.carID, item.observedAt.In(cfg.reportZone)) {
-				case "digest":
-					if err := store.recordQuiet(item); err != nil {
-						log.Printf("save quiet event for car %d: %v", item.carID, err)
-					}
-					continue
-				case "mute":
-					continue
-				}
-				if db != nil && item.tripMetrics != nil && item.route != nil {
-					queryCtx, cancelQuery := context.WithTimeout(ctx, 2*time.Second)
-					err := addDriveMetrics(queryCtx, db, item.carID, item.route, item.tripMetrics)
-					cancelQuery()
-					if err != nil && ctx.Err() == nil {
-						log.Printf("read trip metrics for car %d: %v", item.carID, err)
-					}
-				}
-				if err := destination.sendEvent(ctx, item, cfg.mapStyle); err != nil && ctx.Err() == nil {
-					log.Printf("delivery failed for car %d (%s): %v", item.carID, item.kind, err)
-				}
-			}
-		}
+		outbox.run(ctx, cfg, db, destination, health)
 	}()
 
-	trackTrips := cfg.eventEnabled(driveStart) || cfg.eventEnabled(driveEnd)
+	trackTrips := commands || cfg.eventEnabled(driveStart) || cfg.eventEnabled(driveEnd)
 	trackCharges := cfg.eventEnabled(chargeEnd) || cfg.eventEnabled(chargeInterrupted)
 	trackPowerDrop := cfg.eventEnabled(chargePowerDrop)
 	arrivalThreshold := 0
@@ -236,7 +193,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	trackTires := cfg.eventEnabled(tirePressure)
 	fields := append([]string(nil), vehicleTopics...)
 	tracker := tracker{cars: make(map[int]*vehicle), mapPages: cfg.mapStyle.pages, threshold: cfg.lowBatteryPct, trackTrips: trackTrips,
-		powerScale: cfg.powerScale, trackCharges: trackCharges, trackLive: cfg.mapStyle.pages != nil && cfg.eventEnabled(driveStart),
+		powerScale: cfg.powerScale, trackCharges: trackCharges, trackLive: cfg.mapStyle.pages != nil && (commands || cfg.eventEnabled(driveStart)),
 		arrivalThreshold: arrivalThreshold, trackPowerDrop: trackPowerDrop}
 	if tracker.trackLive {
 		defer func() {
@@ -251,23 +208,35 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			}
 		}()
 	}
-	if trackCharges || trackPowerDrop || len(cfg.commandChats) > 0 {
+	if cfg.eventEnabled(chargeStart) || commands {
+		fields = append(fields, "time_to_full_charge", "charger_voltage", "charger_actual_current", "charger_power")
+	}
+	if cfg.eventEnabled(chargeStart) || trackCharges || trackPowerDrop || len(cfg.commandChats) > 0 {
 		fields = append(fields, chargeTopics...)
 	}
-	if trackPowerDrop || len(cfg.commandChats) > 0 {
+	if trackPowerDrop {
 		fields = append(fields, "charger_power")
 	}
-	if len(cfg.commandChats) > 0 {
-		fields = append(fields, "time_to_full_charge")
+
+	if commands || cfg.eventEnabled(loggerHealth) {
+		fields = append(fields, "healthy")
 	}
-	if trackParking {
-		tracker.parkingDelay = cfg.parkingDelay
+	if commands || cfg.eventEnabled(updateAvailable) {
+		fields = append(fields, "version", "update_version", "download_perc", "install_perc")
+	}
+	if commands {
+		fields = append(fields, "inside_temp", "outside_temp", "odometer", "speed", "geofence", activeRouteTopic)
+	}
+	if trackParking || commands {
+		if trackParking {
+			tracker.parkingDelay = cfg.parkingDelay
+		}
 		fields = append(fields, "is_user_present")
 		for _, sensor := range parkingSensors {
 			fields = append(fields, sensor.topic)
 		}
 	}
-	if trackTires {
+	if trackTires || commands {
 		for _, wheel := range tireWheels {
 			fields = append(fields, "tpms_pressure_"+wheel.key, "tpms_soft_warning_"+wheel.key)
 		}
@@ -281,7 +250,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	}
 	if trackTrips {
 		fields = append(fields, tripTopics...)
-		if destination.images == nil {
+		if destination.images == nil && (cfg.eventEnabled(driveStart) || cfg.eventEnabled(driveEnd)) {
 			log.Print("trip-map uploads require FEISHU_APP_ID and FEISHU_APP_SECRET")
 		}
 	}
@@ -291,16 +260,17 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	if cfg.eventEnabled(driveEnd) || tracker.trackLive {
 		fields = append(fields, "speed")
 	}
-	if tracker.trackLive || arrivalThreshold > 0 {
+	if cfg.eventEnabled(driveStart) || tracker.trackLive || arrivalThreshold > 0 {
 		fields = append(fields, activeRouteTopic)
 	}
-	if len(cfg.commandChats) > 0 {
+	parkingWatches := make(map[int]*drainWatches)
+	if commands {
 		snapshots := func() ([]vehicleSnapshot, bool) {
 			trackerMu.Lock()
 			defer trackerMu.Unlock()
 			vehicles := make([]vehicleSnapshot, 0, len(tracker.cars))
 			for _, car := range tracker.cars {
-				vehicles = append(vehicles, vehicleSnapshot{id: car.id, name: car.name, state: car.state, battery: car.battery, batteryAt: car.batteryAt, ratedRangeKM: car.ratedRangeKM, charge: car.charge})
+				vehicles = append(vehicles, car.snapshot(parkingWatches[car.id]))
 			}
 			return vehicles, health.healthy(healthMQTT)
 		}
@@ -323,8 +293,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	if clientID == "" {
 		clientID = "tm-push-" + rand.Text()[:12]
 	}
-	type drainWatches struct{ sentry, standby sentryWatch }
-	parkingWatches := make(map[int]*drainWatches)
+
 	dispatch := func(items []event) {
 		for _, item := range items {
 			if !cfg.eventEnabled(item.kind) && !(item.charge != nil && cfg.eventEnabled(chargeInterrupted)) {
@@ -332,10 +301,10 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			}
 			item.observedAt = time.Now()
 			item.zone = cfg.reportZone
-			select {
-			case pending <- item:
-			default:
-				log.Printf("delivery queue full, dropped car %d event (%s)", item.carID, item.kind)
+			err := outbox.enqueue(item)
+			health.observe("消息队列写入", err == nil, time.Now())
+			if err != nil {
+				log.Printf("cannot persist event for car %d (%s): %v", item.carID, item.kind, err)
 			}
 		}
 	}
@@ -396,6 +365,8 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 			clear(parkingWatches)
 			for _, car := range tracker.cars {
 				car.ratedRangeKM, car.odometerKM = nil, nil
+				car.lastFix = nil
+				car.telemetry = vehicleTelemetry{healthAlerted: car.telemetry.healthAlerted}
 				car.lastSpeed, car.lastSpeedAt = nil, time.Time{}
 				car.navigation = nil
 				car.navigationAt = time.Time{}

@@ -12,6 +12,7 @@ import (
 )
 
 type feishuImages struct {
+	cache               *routeImageCache
 	baseURL, id, secret string
 	client              *http.Client
 	token               string

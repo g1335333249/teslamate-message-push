@@ -18,6 +18,10 @@ var parkingSensors = []struct {
 	{"windows_open", "车窗未关", true},
 	{"trunk_open", "后备厢未关", true},
 	{"frunk_open", "前备厢未关", true},
+	{"driver_front_door_open", "左前门未关", true}, {"driver_rear_door_open", "左后门未关", true},
+	{"passenger_front_door_open", "右前门未关", true}, {"passenger_rear_door_open", "右后门未关", true},
+	{"driver_front_window_open", "左前窗未关", true}, {"driver_rear_window_open", "左后窗未关", true},
+	{"passenger_front_window_open", "右前窗未关", true}, {"passenger_rear_window_open", "右后窗未关", true},
 }
 
 type parkingWatch struct {
@@ -49,9 +53,7 @@ func (p *parkingWatch) updateState(previous, state string, retained bool, now ti
 }
 
 func (p *parkingWatch) apply(field, value, state string, retained bool, now time.Time, delay time.Duration) {
-	if delay == 0 {
-		return
-	}
+
 	known := value == "true" || value == "false"
 	var changed bool
 	if field == "is_user_present" {
@@ -70,13 +72,25 @@ func (p *parkingWatch) apply(field, value, state string, retained bool, now time
 	if p.userPresent {
 		p.due = time.Time{}
 	}
-	if !retained && changed && parked(state) && !p.userPresent && !p.notified && p.due.IsZero() && len(p.issues()) > 0 {
+	if delay > 0 && !retained && changed && parked(state) && !p.userPresent && !p.notified && p.due.IsZero() && len(p.issues()) > 0 {
 		p.due = now.Add(delay)
 	}
 }
 
 func (p *parkingWatch) issues() (issues []string) {
+	details := make(map[string]bool)
+	for topic, open := range p.sensors {
+		if open && strings.HasSuffix(topic, "_door_open") {
+			details["doors_open"] = true
+		}
+		if open && strings.HasSuffix(topic, "_window_open") {
+			details["windows_open"] = true
+		}
+	}
 	for _, sensor := range parkingSensors {
+		if details[sensor.topic] {
+			continue
+		}
 		if value, known := p.sensors[sensor.topic]; known && value == sensor.unsafe {
 			issues = append(issues, sensor.label)
 		}
@@ -166,7 +180,7 @@ type chargeSummary struct {
 	start, end                time.Time
 	from, to, target          *int
 	startRangeKM, endRangeKM  *float64
-	added, cost               *float64
+	added, cost, used         *float64
 	duration                  time.Duration
 	status                    string
 	futureSchedule, unplugged bool
@@ -184,19 +198,19 @@ func (c *chargeSummary) interrupted() bool {
 }
 
 type chargeWatch struct {
-	started, ended time.Time
-	from, target   *int
-	startRangeKM   *float64
-	energyAt       time.Time
-	energy         *float64
-	first, peak    *float64
-	plugged        *bool
-	schedule       time.Time
-	status         string
-	statusAt       time.Time
-	powerKW        *float64
-	powerAt        time.Time
-	finishEstimate time.Time
+	started, ended            time.Time
+	from, target              *int
+	startRangeKM              *float64
+	energyAt                  time.Time
+	energy                    *float64
+	first, peak               *float64
+	plugged                   *bool
+	schedule                  time.Time
+	status                    string
+	statusAt                  time.Time
+	powerKW, voltage, current *float64
+	powerAt                   time.Time
+	finishEstimate            time.Time
 }
 
 func (c *chargeWatch) apply(field, value string, retained bool, now time.Time) {
@@ -230,6 +244,10 @@ func (c *chargeWatch) apply(field, value string, retained bool, now time.Time) {
 		}
 	case "scheduled_charging_start_time":
 		c.schedule, _ = time.Parse(time.RFC3339Nano, value)
+	case "charger_voltage":
+		c.voltage = nonnegativeReading(value)
+	case "charger_actual_current":
+		c.current = nonnegativeReading(value)
 	case "charger_power":
 		c.powerKW = nonnegativeReading(value)
 		c.powerAt = time.Time{}

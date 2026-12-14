@@ -65,7 +65,7 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 	chargeFromRange := 210.5
 	wantDetails := map[string][]string{
 		driveStart:           {"开始时间　2026-12-10 08:23:45", "表显续航：420.0 km"},
-		driveEnd:             {"开始时间　2026-12-10 08:23:45", "结束时间　2026-12-10 09:23:45"},
+		driveEnd:             {"2026-12-10 08:23:45 → 09:23:45"},
 		chargeStart:          {"开始时间　2026-12-10 08:23:45", "表显续航", "420.0 km"},
 		chargeEnd:            {"开始时间　2026-12-10 08:23:45", "结束时间　2026-12-10 09:23:45", "210.5 → 404.5 km", "增加 194.0 km"},
 		chargeInterrupted:    {"开始时间　2026-12-10 08:23:45", "中断时间　2026-12-10 09:23:45", "210.5 → 404.5 km"},
@@ -82,6 +82,7 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 		{driveStart, "blue", "", ""}, {driveEnd, "green", "", ""}, {chargeStart, "blue", "", ""},
 		{chargeEnd, "green", "充电完成", "42% → 80%"}, {chargeInterrupted, "orange", "", "目标 80%"},
 		{lowBattery, "red", "", ""}, {updateAvailable, "purple", "", ""}, {sentryEnergy, "orange", "", ""},
+		{loggerHealth, "red", "", "车辆 #1"},
 		{parkingSafety, "orange", "", "车辆未锁"}, {tirePressure, "red", "", "2.20 bar"},
 		{geofenceChange, "turquoise", "到达地点", "到达 · 家"},
 		{standbyDrain, "orange", "", "哨兵关闭期间"},

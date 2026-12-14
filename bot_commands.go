@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
@@ -30,10 +31,31 @@ var vehicleCommands = []struct {
 	name, description string
 	needsPostgres     bool
 }{
-	{"查车况", "查看车辆状态、电量和表显续航。", false},
+	{"查车况", "查看电量、续航、门窗、温度和车辆状态。", false},
 	{"查充电", "查看插枪状态、充电功率、目标电量和预计完成时间。", false},
+	{"查位置", "查看最近定位、停车时长和导航入口。", false},
+	{"查胎压", "查看四轮胎压及异常。", false},
+	{"查哨兵", "查看哨兵状态和停车掉电速度。", false},
+	{"实时行程", "查看行驶进度、导航与实时地图。", false},
+	{"最近充电", "查看最近 3 次已结束的充电。", true},
+	{"查电池", "查看可用容量和满电续航趋势。", true},
+	{"查能耗", "对比近 7 天和近 30 天的能耗。", true},
+	{"今日总结", "今天零点至今。", true},
+	{"昨日总结", "昨天整个自然日。", true},
+	{"本周总结", "本周一零点至今。", true},
+	{"本月总结", "本月一日零点至今。", true},
+	{"年度总结", "今年一月一日至今。", true},
 	{"最近行程", "查看最近 3 次行程的详情和地图。", true},
 	{"本月电费", "查看本月至今已结束的充电费用和分类明细。", true},
+}
+
+func historyCommand(name string) bool {
+	for _, command := range vehicleCommands {
+		if command.name == name {
+			return command.needsPostgres
+		}
+	}
+	return false
 }
 
 func isVehicleCommand(name string) bool {
@@ -98,22 +120,38 @@ func parseBotCommand(p *larkim.P2MessageReceiveV1, cfg config) (botCommand, bool
 }
 
 type vehicleSnapshot struct {
-	id           int
-	name, state  string
-	battery      *int
-	batteryAt    time.Time
-	ratedRangeKM *float64
-	charge       chargeWatch
+	id             int
+	name, state    string
+	offline        bool
+	battery        *int
+	batteryAt      time.Time
+	ratedRangeKM   *float64
+	charge         chargeWatch
+	telemetry      vehicleTelemetry
+	tires          tireWatch
+	odometer       *float64
+	fix            *coordinate
+	fence          string
+	nav            *activeNavigation
+	route          *tripMap
+	locked, sentry *bool
+	startBattery   *int
+	parking        parkingObservation
+	issues         []string
+	doorsKnown     bool
 }
 
 func serveBotCommands(ctx context.Context, cfg config, app *feishuImages, db *sql.DB, snapshots func() ([]vehicleSnapshot, bool)) {
-	// The callback acknowledges the event immediately. A dedicated worker owns
-	// the reply token and serializes database reads and outbound replies.
-	requests := make(chan botCommand, 32)
+	// Keep expensive database and map work off the live query path.
+	live, history := make(chan botCommand, 32), make(chan botCommand, 32)
 	handler := dispatcher.NewEventDispatcher("", "").OnP2MessageReceiveV1(func(ctx context.Context, p *larkim.P2MessageReceiveV1) error {
 		command, ok := parseBotCommand(p, cfg)
 		if !ok {
 			return nil
+		}
+		requests := live
+		if historyCommand(command.name) {
+			requests = history
 		}
 		select {
 		case requests <- command:
@@ -144,20 +182,28 @@ func serveBotCommands(ctx context.Context, cfg config, app *feishuImages, db *sq
 			}
 		}
 	}()
-	reply := &feishuImages{baseURL: app.baseURL, id: app.id, secret: app.secret, client: app.client}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case cmd := <-requests:
-			card := vehicleQueryCard(ctx, cmd, cfg, db, reply, snapshots, time.Now().In(cfg.reportZone))
-			replyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			if err := reply.replyCard(replyCtx, cmd.messageID, card); err != nil && ctx.Err() == nil {
-				log.Printf("Feishu query reply failed: %v", err)
+	var workers sync.WaitGroup
+	for _, requests := range []chan botCommand{live, history} {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			reply := &feishuImages{baseURL: app.baseURL, id: app.id, secret: app.secret, client: app.client, cache: &routeImageCache{}}
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case cmd := <-requests:
+					card := vehicleQueryCard(ctx, cmd, cfg, db, reply, snapshots, time.Now().In(cfg.reportZone))
+					replyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					if err := reply.replyCard(replyCtx, cmd.messageID, card); err != nil && ctx.Err() == nil {
+						log.Printf("Feishu query reply failed: %v", err)
+					}
+					cancel()
+				}
 			}
-			cancel()
-		}
+		}()
 	}
+	workers.Wait()
 }
 
 func (f *feishuImages) replyCard(ctx context.Context, messageID string, card feishuCard) error {
@@ -209,21 +255,24 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 		}
 		selected = map[int]bool{cmd.carID: true}
 	}
-	if cmd.name == "查车况" || cmd.name == "查充电" {
+	if !historyCommand(cmd.name) {
 		vehicles, connected := snapshots()
 		sort.Slice(vehicles, func(i, j int) bool { return vehicles[i].id < vehicles[j].id })
 		for _, car := range vehicles {
 			if len(selected) > 0 && !selected[car.id] {
 				continue
 			}
+			if len(card.Elements) > 0 {
+				card.Elements = append(card.Elements, cardElement{Tag: "hr"})
+			}
 			if cmd.name == "查充电" {
-				if len(card.Elements) > 0 {
-					card.Elements = append(card.Elements, cardElement{Tag: "hr"})
-				}
 				appendChargingProgress(&card, car, connected, now)
 				continue
 			}
 			label := vehicleStates[car.state]
+			if car.offline || !connected {
+				label = "离线"
+			}
 			if label == "" {
 				label = "状态未知"
 			}
@@ -235,6 +284,18 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 				battery += fmt.Sprintf(" · 表显续航 %.1f km", *car.ratedRangeKM)
 			}
 			card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(displayCar(car.id, car.name) + " · " + label + " · " + battery)})
+			switch cmd.name {
+			case "查车况":
+				car.appendStatus(&card)
+			case "查位置":
+				car.appendPosition(ctx, &card, cfg.mapStyle, now)
+			case "查胎压":
+				car.appendTires(&card)
+			case "实时行程":
+				car.appendLiveTrip(&card, connected, cfg.mapStyle, now)
+			case "查哨兵":
+				car.appendParking(&card, now)
+			}
 			if !car.batteryAt.IsZero() {
 				card.Elements = append(card.Elements, cardNote("本服务最近收到电量数据 "+car.batteryAt.In(now.Location()).Format("01-02 15:04")))
 			}
@@ -249,13 +310,28 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 		return card
 	}
 	if db == nil {
-		card.Elements = append(card.Elements, cardNote("配置 TeslaMate PostgreSQL 后可查询历史行程和充电费用。"))
+		card.Elements = append(card.Elements, cardNote("请先配置 TeslaMate PostgreSQL 以查询历史数据。"))
 		return card
 	}
 	var err error
 	switch cmd.name {
+	case "今日总结", "昨日总结", "本周总结", "本月总结", "年度总结":
+		cfg.carIDs = selected
+		var report feishuCard
+		report, _, err = buildUsageReport(ctx, cfg, cfg.store, db, commandWindow(cmd.name, now))
+		if err == nil {
+			report.Header.Title = card.Header.Title
+			return report
+		}
+	case "查电池":
+		cfg.carIDs = selected
+		err = appendBatteryQuery(ctx, &card, db, cfg, now)
+	case "查能耗":
+		err = appendEnergyQuery(ctx, &card, db, selected, now)
+	case "最近充电":
+		err = appendRecentCharges(ctx, &card, db, selected, now.Location())
 	case "最近行程":
-		err = appendRecentDrives(ctx, &card, db, selected, now.Location(), cfg.mapStyle, app)
+		err = appendRecentDrives(ctx, &card, db, selected, now.Location(), cfg, app)
 	case "本月电费":
 		queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -303,12 +379,23 @@ func botHelpCard(aliases []string, hasPostgres bool) feishuCard {
 	card.Elements = append(card.Elements, cardNote("@应用机器人后发送指令名称。多车查询可加车辆 ID，例如「查车况 1」。"))
 	helpNames := strings.Join(append([]string{botHelpCommand, botHelpAlias}, aliases...), " / ")
 	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(helpNames + " · 查看本列表。")})
-	for _, command := range vehicleCommands {
-		detail := "**" + command.name + "**\n" + command.description
-		if command.needsPostgres && !hasPostgres {
-			detail += "\n需配置 TeslaMate PostgreSQL"
+	for _, history := range []bool{false, true} {
+		title := "实时查询"
+		if history {
+			title = "历史与统计"
 		}
-		card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: detail})
+		lines := []string{"**" + title + "**"}
+		for _, command := range vehicleCommands {
+			if command.needsPostgres != history {
+				continue
+			}
+			detail := "**" + command.name + "**　" + command.description
+			lines = append(lines, detail)
+		}
+		if history && !hasPostgres {
+			lines = append(lines, "需配置 TeslaMate PostgreSQL")
+		}
+		card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: strings.Join(lines, "\n")})
 	}
 	return card
 }

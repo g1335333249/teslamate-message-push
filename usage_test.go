@@ -240,7 +240,7 @@ func TestUsageCardReportsMissingAndEstimatedEnergy(t *testing.T) {
 			}
 		}
 	}
-	if got := card.Elements[8].Content; got != "哨兵关闭停车掉电　**4%**" {
+	if got := card.Elements[7].Content; got != "哨兵关闭停车掉电　**4%**" {
 		t.Fatalf("wrong standby drain display: %s", got)
 	}
 }

@@ -24,6 +24,8 @@ func newUsageComparison(rows []vehicleUsage, sentry map[int]int) *usageCompariso
 func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, capacity map[int]float64, comparison *usageComparison) feishuCard {
 	palette := "blue"
 	switch w.kind {
+	case yearly:
+		palette = "green"
 	case weekly:
 		palette = "turquoise"
 	case monthly:
@@ -55,6 +57,9 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 		if name == "" {
 			name = fmt.Sprintf("车辆 #%d", row.id)
 		}
+		if row.drives > 0 && row.distanceDrives == row.drives && row.drivingSeconds > 0 {
+			name += fmt.Sprintf("  ·  平均时速 %.1f km/h", row.distanceKM*3600/row.drivingSeconds)
+		}
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(name)})
 
 		points := sentry[row.id]
@@ -63,8 +68,9 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 		}
 		if row.drives > 0 {
 			card.Elements = append(card.Elements, usageDrivingMetrics(row))
+			card.Elements = append(card.Elements, row.insights...)
 		}
-		if row.charges > 0 || points > 0 || row.standbyDrain.points > 0 {
+		if row.charges > 0 || points > 0 {
 			card.Elements = append(card.Elements, usageParkingMetrics(row, points, capacity[row.id]))
 		}
 		if row.standbyDrain.points > 0 {
@@ -103,13 +109,13 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 		notes = append(notes, "哨兵开启期间的掉电可能包含其他停车用电。")
 	}
 	if showCostNote {
-		notes = append(notes, "费用沿用 TeslaMate 记录的币种。每百公里充电费按本期充电支出和行驶里程计算。")
+		notes = append(notes, "充电费按本期记账支出与行驶里程折算。")
 	}
 	if showChargeGroups {
-		notes = append(notes, "分类统计已结束的充电。均价只计入同时有费用和用电量的记录，金额沿用 TeslaMate 记录的币种。")
+		notes = append(notes, "分类仅计已结束充电，均价取费用和电量齐全的记录。")
 	}
 	if showCapacityNote {
-		notes = append(notes, "可用容量由充电末次的额定续航、可用电量和车辆效率估算，受温度及采样影响。")
+		notes = append(notes, "容量与满电续航为估算值，受温度和采样影响。")
 	}
 	if len(notes) > 0 {
 		card.Elements = append(card.Elements, cardNote(strings.Join(notes, " ")))
@@ -147,13 +153,14 @@ func usageDrivingMetrics(row vehicleUsage) cardElement {
 
 func usageCostMetrics(row vehicleUsage) cardElement {
 	detail := fmt.Sprintf("费用覆盖 %d/%d 次充电", row.costCharges, row.charges)
-	per100 := "暂无完整数据"
+	per100, perKM := "暂无完整数据", ""
 	if row.costCharges == row.charges && row.drives == row.distanceDrives && row.distanceKM > 0 {
+		perKM = fmt.Sprintf("%.3f / km", row.chargeCost/row.distanceKM)
 		per100 = fmt.Sprintf("%.2f / 100 km", 100*row.chargeCost/row.distanceKM)
 	}
 	return metricRow(
 		metricColumn("已记录充电费用", fmt.Sprintf("%.2f", row.chargeCost), detail),
-		metricColumn("每百公里充电费", per100, ""),
+		metricColumn("每百公里充电费", per100, perKM),
 	)
 }
 
@@ -180,6 +187,9 @@ func usageChanges(kind reportKind, row, previous vehicleUsage, points, previousP
 		return ""
 	}
 	label := "较上周"
+	if kind == yearly {
+		label = "较上年"
+	}
 	if kind == monthly {
 		label = "较上月"
 	}
@@ -238,8 +248,6 @@ func sampleUsageReport(now time.Time) feishuCard {
 	window := latestReport(monthly, now)
 	row := vehicleUsage{
 		id: 1, name: "示例车辆 · 演示数据", drives: 32, distanceDrives: 32, energyDrives: 32,
-		distanceKM: 386.42, drivingSeconds: (11*60 + 28) * 60,
-		drivingKWh: 61.52, energyDistanceKM: 386.42, energyWithDistanceKWh: 61.52,
 		charges: 3, energyCharges: 3, chargedKWh: 48.2, costCharges: 3, chargeCost: 53.4,
 		sentryDrain:  parkingDrainTotal{points: 3, rangePoints: 3, rangeKM: -15.5},
 		standbyDrain: parkingDrainTotal{points: 4, rangePoints: 4, rangeKM: -20},
@@ -257,6 +265,23 @@ func sampleUsageReport(now time.Time) feishuCard {
 			{category: "supercharger", sessions: 1, metered: 1, priced: 1, added: 18, cost: 32.4, pricedKWh: 18, matchedCost: 32.4},
 		},
 	}
+	row.battery.full = sql.NullFloat64{Float64: 394, Valid: true}
+	row.battery.previousFull = sql.NullFloat64{Float64: 397, Valid: true}
+	row.battery.previousCapacity = sql.NullFloat64{Float64: 59.55, Valid: true}
+	var examples []driveSample
+
+	for i := 0; i < row.drives; i++ {
+		start := window.start.AddDate(0, 0, i*28/row.drives).Add(time.Duration(8+6*(i%2)) * time.Hour)
+		distance := 8.0 + float64((7*i)%9)
+		kwh := distance * (.14 + float64(i%5)/100)
+		duration := time.Duration(17+i%10) * time.Minute
+		row.distanceKM += distance
+		row.drivingKWh += kwh
+		row.drivingSeconds += duration.Seconds()
+		examples = append(examples, driveSample{historicalDrive: historicalDrive{start: start, end: start.Add(duration), origin: "家", destination: "公司", distance: sql.NullFloat64{Float64: distance, Valid: true}, energy: sql.NullFloat64{Float64: kwh, Valid: true}}, gps: distance, drop: distance * 1.16})
+	}
+	row.energyDistanceKM, row.energyWithDistanceKWh = row.distanceKM, row.drivingKWh
+	row.insights = driveInsights(examples, window, row, rangeThresholds{})
 	previous := vehicleUsage{id: 1, drives: 24, energyDrives: 24, distanceDrives: 24,
 		distanceKM: 338.22, energyDistanceKM: 338.22, energyWithDistanceKWh: 59.19}
 	return formatUsageReport(window, []vehicleUsage{row}, map[int]int{1: 3}, map[int]float64{1: 60},

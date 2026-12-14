@@ -16,6 +16,7 @@ const (
 	chargePowerDrop      = "charge_power_drop"
 	lowBattery           = "low_battery"
 	navigationLowBattery = "navigation_low_battery"
+	loggerHealth         = "logger_health"
 	updateAvailable      = "update_available"
 	sentryEnergy         = "sentry_energy"
 	standbyDrain         = "standby_drain"
@@ -25,7 +26,7 @@ const (
 )
 
 var eventTitles = map[string]string{
-	driveStart: "行程开始", driveEnd: "行程结束",
+	loggerHealth: "车辆采集异常", driveStart: "行程开始", driveEnd: "行程结束",
 	chargeStart: "开始充电", chargeEnd: "充电结束",
 	lowBattery: "低电量提醒", updateAvailable: "有软件更新可用",
 	sentryEnergy: "哨兵耗电提醒", chargeInterrupted: "充电中断",
@@ -41,6 +42,8 @@ var tripTopics = []string{"location", "power"}
 
 type event struct {
 	kind         string
+	software     softwareStatus
+	recovered    bool
 	carID        int
 	carName      string
 	battery      *int
@@ -50,6 +53,7 @@ type event struct {
 	sentry       *sentryAlert
 	charge       *chargeSummary
 	powerDrop    *chargingPowerDrop
+	progress     *chargeWatch
 	navigation   *activeNavigation
 	parking      []string
 	tires        []tireAlert
@@ -70,6 +74,8 @@ type vehicle struct {
 	id              int
 	name            string
 	state           string
+	offline         bool
+	telemetry       vehicleTelemetry
 	battery         *int
 	batteryAt       time.Time
 	updateAvailable *bool
@@ -119,12 +125,30 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		events = append(events, event{kind: kind, carID: carID, carName: car.name, battery: car.battery, ratedRangeKM: car.ratedRangeKM, occurredAt: now})
 	}
 	value = strings.TrimSpace(value)
+	tele := &car.telemetry
+	if tele.apply(field, value, retained) {
+		add(updateAvailable)
+		events[len(events)-1].software = tele.software
+	}
+	if field == "healthy" && (value == "false" || value == "true") {
+		healthy := value == "true"
+		if !retained && ((!healthy && !tele.healthAlerted) || (healthy && tele.healthAlerted)) {
+			add(loggerHealth)
+			events[len(events)-1].recovered = healthy
+			tele.healthAlerted = !healthy
+		}
+		tele.healthy = &healthy
+	}
 	switch field {
 	case "display_name":
 		car.name = strings.Join(strings.Fields(value), " ")
 	case "location":
 		if point, ok := parseLocation(value); ok {
 			car.lastFix = &point
+			tele.fixAt = time.Time{}
+			if !retained {
+				tele.fixAt = now
+			}
 			if !retained && car.active != nil {
 				car.active.location(point, now)
 				if car.active.live != nil {
@@ -150,9 +174,13 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			return events
 		}
 		previous := car.state
+		car.offline = value == "offline"
 		// TeslaMate also reports offline during a temporary loss of contact mid-drive.
 		if value == "offline" && (previous == "driving" || previous == "charging") {
+			car.charge.finishEstimate = time.Time{}
+			car.powerWatch = chargingPowerWatch{notified: car.powerWatch.notified}
 			if car.active != nil {
+				tele.speed = nil
 				car.active.breakTrace()
 				if car.active.live != nil {
 					car.active.live.setSpeed(nil)
@@ -161,6 +189,11 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			return events
 		}
 		car.state = value
+		if value == "driving" {
+			tele.parkedAt = time.Time{}
+		} else if previous == "driving" && !retained {
+			tele.parkedAt = now
+		}
 		if previous == "driving" && value != "driving" {
 			car.navigationAt = time.Time{}
 		}
@@ -189,6 +222,7 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 				}
 			}
 			car.lastSpeed, car.lastSpeedAt = nil, time.Time{}
+			tele.speed = startSpeed
 			if !car.active.partial && car.lastFix != nil {
 				car.active.location(*car.lastFix, now)
 			}
@@ -252,6 +286,8 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			}
 		case "charging":
 			add(chargeStart)
+			progress := car.charge
+			events[len(events)-1].progress = &progress
 		}
 	case "battery_level":
 		level, err := strconv.Atoi(value)
@@ -290,6 +326,7 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			break
 		}
 		speed := nonnegativeReading(value)
+		tele.speed = speed
 		if car.active != nil && car.active.live != nil {
 			car.active.live.setSpeed(speed)
 		}
@@ -319,13 +356,16 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		car.updateAvailable = &available
 		if !retained && previous != nil && !*previous && available {
 			add(updateAvailable)
+			events[len(events)-1].software = tele.software
 		}
-	case "locked", "doors_open", "windows_open", "trunk_open", "frunk_open", "is_user_present":
+	case "locked", "doors_open", "windows_open", "trunk_open", "frunk_open", "is_user_present",
+		"driver_front_door_open", "driver_rear_door_open", "passenger_front_door_open", "passenger_rear_door_open",
+		"driver_front_window_open", "driver_rear_window_open", "passenger_front_window_open", "passenger_rear_window_open":
 		car.parking.apply(field, value, car.state, retained, now, t.parkingDelay)
 	case "charging_state", "charge_limit_soc", "charge_energy_added", "scheduled_charging_start_time", "plugged_in",
-		"charger_power", "time_to_full_charge":
+		"charger_power", "time_to_full_charge", "charger_voltage", "charger_actual_current":
 		car.charge.apply(field, value, retained, now)
-		if t.trackPowerDrop && !retained {
+		if t.trackPowerDrop && !car.offline && !retained {
 			if alert := car.powerWatch.observe(car, field, now); alert != nil {
 				events = append(events, event{kind: chargePowerDrop, carID: carID, carName: car.name, battery: car.battery, powerDrop: alert, occurredAt: now})
 			}
@@ -379,6 +419,9 @@ func (car *vehicle) tripNotices(now time.Time) (events []event) {
 		}
 	}
 	if car.active != nil {
+		if car.active.startNotice != nil {
+			car.active.startNotice.navigation = car.navigation
+		}
 		events = append(events, car.active.notices(now)...)
 	}
 	return events

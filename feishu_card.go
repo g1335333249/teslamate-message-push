@@ -1,6 +1,10 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 type cardText struct {
 	Tag     string `json:"tag"`
@@ -74,4 +78,34 @@ func formatDurationMinutes(minutes int) string {
 		return fmt.Sprintf("%d 小时 %d 分", minutes/60, minutes%60)
 	}
 	return fmt.Sprintf("%d 分钟", minutes)
+}
+
+func durationLabel(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%d 秒", max(1, int(d.Round(time.Second)/time.Second)))
+	}
+	return formatDurationMinutes(int(d.Round(time.Minute) / time.Minute))
+}
+
+func cardPeriod(start, end time.Time, zone *time.Location) string {
+	if zone == nil {
+		zone = time.Local
+	}
+	start, end = start.In(zone), end.In(zone)
+	const full = "2006-01-02 15:04:05"
+	layout := full
+	if midnight(start).Equal(midnight(end)) {
+		layout = "15:04:05"
+	}
+	return start.Format(full) + " → " + end.Format(layout)
+}
+
+func chargeBar(battery, target *int) cardElement {
+	filled := *battery / 10
+	line := "<font color='green'>" + strings.Repeat("▰", filled) + "</font><font color='grey'>" + strings.Repeat("▱", 10-filled) + "</font>"
+	line += fmt.Sprintf("　**%d%%**", *battery)
+	if target != nil {
+		line += fmt.Sprintf(" / 目标 %d%%", *target)
+	}
+	return cardElement{Tag: "markdown", Content: line}
 }

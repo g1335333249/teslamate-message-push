@@ -9,10 +9,18 @@ import (
 )
 
 func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requireImage bool) error {
+	card, err := f.tripCard(ctx, item, style, requireImage)
+	if err != nil {
+		return err
+	}
+	return f.sendCard(ctx, card)
+}
+
+func (f feishu) tripCard(ctx context.Context, item event, style mapStyle, requireImage bool) (feishuCard, error) {
 	card := newTeslaMateCard(eventTitles[item.kind], "blue")
-	details := "车辆：" + item.vehicleName()
+	details := item.vehicleName()
 	m := item.tripMetrics
-	if item.battery != nil && (m == nil || m.start.battery == nil || m.end.battery == nil) {
+	if item.kind == driveEnd && item.battery != nil && (m == nil || m.start.battery == nil || m.end.battery == nil) {
 		details += fmt.Sprintf("\n最近一次上报电量：%d%%", *item.battery)
 	}
 	route := item.route
@@ -39,7 +47,7 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 	legs, distance, levels := route.energyLegs(style.lowWhKM, style.highWhKM)
 	if item.kind == driveEnd && !route.ended.IsZero() {
 		card.Header.Template = "green"
-		details += fmt.Sprintf("\n记录时长：%s", route.ended.Sub(route.started).Round(time.Second))
+		details += " · 记录 " + durationLabel(route.ended.Sub(route.started))
 		if len(legs) > 0 {
 			details += fmt.Sprintf("  ·  GPS 里程约 %.2f km", distance)
 		} else if route.first != nil {
@@ -53,9 +61,20 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 		}
 	}
 	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(details)})
-	appendEventTime(&card, "开始时间", start, item.zone)
-	if item.kind == driveEnd {
+	if item.kind == driveEnd && !start.IsZero() && !end.IsZero() {
+		card.Elements = append(card.Elements, cardNote(cardPeriod(start, end, item.zone)))
+	} else if item.kind == driveStart {
+		appendEventTime(&card, "开始时间", start, item.zone)
+		if item.battery != nil {
+			card.Elements = append(card.Elements, chargeBar(item.battery, nil))
+		}
+		if item.navigation != nil {
+			appendNavigation(&card, item.navigation)
+		}
+	} else {
 		appendEventTime(&card, "结束时间", end, item.zone)
+	}
+	if item.kind == driveEnd {
 		var metrics tripMetrics
 		metrics.end.ratedRangeKM = item.ratedRangeKM
 		if m != nil {
@@ -83,14 +102,14 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 		imageKey, note, err = f.images.uploadRoute(ctx, *route, legs, levels, style)
 		if err != nil {
 			if requireImage {
-				return err
+				return feishuCard{}, err
 			}
 			log.Printf("map delivery unavailable for car %d (%s): %v", item.carID, item.kind, err)
 			note = "地图图片暂时无法上传"
 		}
 	}
 	if requireImage && imageKey == "" {
-		return fmt.Errorf("no Feishu image key for sample trip")
+		return feishuCard{}, fmt.Errorf("no Feishu image key for sample trip")
 	}
 	var names [2]string
 	if placeNames != nil {
@@ -99,7 +118,7 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 		if item.kind == driveEnd {
 			places += "\nB 终点 · " + names[1]
 		}
-		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(places)})
+		card.Elements = append([]cardElement{{Tag: "div", Text: plain(places)}}, card.Elements...)
 	}
 	if imageKey != "" {
 		alt := "行程起点地图"
@@ -117,7 +136,7 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 	if buttons := routeMapButtons(route, legs, levels, names, style); len(buttons) > 0 {
 		card.Elements = append(card.Elements, cardElement{Tag: "action", Actions: buttons})
 	}
-	return f.sendCard(ctx, card)
+	return card, nil
 }
 
 func (f *feishuImages) uploadRoute(ctx context.Context, route tripMap, legs []energyLeg, levels []energyLevel, style mapStyle) (key, attribution string, err error) {

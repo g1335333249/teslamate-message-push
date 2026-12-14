@@ -4,17 +4,23 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"math"
+	"sort"
 	"strings"
+	"time"
 )
 
 type batteryUsage struct {
-	firstAt, lastAt       sql.NullTime
-	first, last, min, max sql.Null[int]
-	usable                sql.Null[int]
-	firstRange, lastRange sql.NullFloat64
-	capacity              sql.NullFloat64
-	capacitySamples       int
+	firstAt, lastAt                      sql.NullTime
+	first, last, min, max                sql.Null[int]
+	usable                               sql.Null[int]
+	firstRange, lastRange                sql.NullFloat64
+	capacity                             sql.NullFloat64
+	capacitySamples                      int
+	full, previousFull, previousCapacity sql.NullFloat64
+	baseline                             float64
+	name                                 string
 }
 
 func readBatteryUsage(ctx context.Context, db *sql.DB, w reportWindow, selected map[int]bool) (map[int]batteryUsage, error) {
@@ -28,7 +34,7 @@ func readBatteryUsage(ctx context.Context, db *sql.DB, w reportWindow, selected 
 		var id int
 		var usage batteryUsage
 		if err := rows.Scan(&id, &usage.firstAt, &usage.lastAt, &usage.first, &usage.last, &usage.min, &usage.max,
-			&usage.usable, &usage.firstRange, &usage.lastRange, &usage.capacity, &usage.capacitySamples); err != nil {
+			&usage.usable, &usage.firstRange, &usage.lastRange, &usage.capacity, &usage.capacitySamples, &usage.full, &usage.name); err != nil {
 			return nil, err
 		}
 		results[id] = usage
@@ -38,7 +44,7 @@ func readBatteryUsage(ctx context.Context, db *sql.DB, w reportWindow, selected 
 
 const batteryUsageSQL = `
 WITH selected AS (
-  SELECT id, efficiency FROM cars
+  SELECT id, efficiency,name FROM cars
   WHERE $3::integer[] IS NULL OR id = ANY($3)
 ), samples AS (
   SELECT p.car_id, p.id, p.date, p.battery_level, p.usable_battery_level, p.rated_battery_range_km, 0 AS source
@@ -64,16 +70,16 @@ SELECT s.id, f.date, l.date, f.battery_level, l.battery_level, e.min_soc, e.max_
        CASE WHEN l.usable_battery_level BETWEEN 0 AND 100 THEN l.usable_battery_level END,
        CASE WHEN f.rated_battery_range_km BETWEEN 0 AND 2000 THEN f.rated_battery_range_km::double precision END,
        CASE WHEN l.rated_battery_range_km BETWEEN 0 AND 2000 THEN l.rated_battery_range_km::double precision END,
-       estimate.kwh, estimate.samples
+       estimate.kwh, estimate.samples,estimate.km,coalesce(s.name,'')
 FROM selected s
 LEFT JOIN extrema e ON e.car_id = s.id
 LEFT JOIN first_sample f ON f.car_id = s.id
 LEFT JOIN last_sample l ON l.car_id = s.id
 LEFT JOIN LATERAL (
   SELECT CASE WHEN count(*) >= 3 THEN avg(session.kwh)::double precision END AS kwh,
-         count(*)::integer AS samples
+         CASE WHEN count(*)>=3 THEN avg(session.km)::double precision END AS km, count(*)::integer AS samples
   FROM (
-    SELECT s.efficiency * ch.rated_battery_range_km * 100.0 / ch.usable_battery_level AS kwh
+    SELECT s.efficiency * ch.rated_battery_range_km * 100.0 / ch.usable_battery_level AS kwh, ch.rated_battery_range_km*100.0/ch.usable_battery_level AS km
     FROM charging_processes cp
     JOIN LATERAL (
       SELECT rated_battery_range_km, usable_battery_level
@@ -122,10 +128,78 @@ func appendBatteryUsage(card *feishuCard, w reportWindow, b batteryUsage) bool {
 		card.Elements = append(card.Elements, cardNote("本期暂无电池采样。"))
 	}
 	if b.capacity.Valid && b.capacity.Float64 > 0 && !math.IsInf(b.capacity.Float64, 0) {
-		card.Elements = append(card.Elements, metricText("估算可用容量", fmt.Sprintf("%.1f kWh", b.capacity.Float64),
-			fmt.Sprintf("截止本期末 · 近 90 天 %d 次有效充电", b.capacitySamples)))
+		capacity := metricColumn("估算可用容量", fmt.Sprintf("%.1f kWh", b.capacity.Float64), fmt.Sprintf("近 90 天 %d 次有效充电", b.capacitySamples))
+		if b.full.Valid {
+			detail := "按充电末次采样折算"
+			if b.previousFull.Valid {
+				detail = "较前 90 天 " + formatUsageDelta(b.full.Float64-b.previousFull.Float64, 1, " km")
+			}
+			card.Elements = append(card.Elements, metricRow(capacity, metricColumn("估算满电表显", fmt.Sprintf("%.1f km", b.full.Float64), detail)))
+		} else {
+			card.Elements = append(card.Elements, capacity.Elements...)
+		}
+		var changes []string
+		if b.previousCapacity.Valid {
+			changes = append(changes, "容量较前 90 天 "+formatUsageDelta(b.capacity.Float64-b.previousCapacity.Float64, 2, " kWh"))
+		}
+		if b.baseline > 0 {
+			change := 100 * (1 - b.capacity.Float64/b.baseline)
+			if change >= 0 {
+				changes = append(changes, fmt.Sprintf("相对新车 %.1f kWh 估算衰减 %.2f%%", b.baseline, change))
+			} else {
+				changes = append(changes, "估值高于新车基准，暂不判断衰减")
+			}
+		}
+		if len(changes) > 0 {
+			card.Elements = append(card.Elements, cardNote(strings.Join(changes, " · ")))
+		}
 		return true
 	}
 	card.Elements = append(card.Elements, cardNote(fmt.Sprintf("可用容量暂无估算（近 90 天 %d 次有效充电，至少需要 3 次）。", b.capacitySamples)))
 	return false
+}
+
+func readBatteryTrends(ctx context.Context, db *sql.DB, w reportWindow, cfg config) (map[int]batteryUsage, error) {
+	recent, err := readBatteryUsage(ctx, db, w, cfg.carIDs)
+	if err != nil {
+		return nil, err
+	}
+	// Only the charging estimate is needed at this cutoff. Skip the SOC sample range.
+	cutoff := w.end.UTC().AddDate(0, 0, -90)
+	old, err := readBatteryUsage(ctx, db, reportWindow{start: cutoff, end: cutoff}, cfg.carIDs)
+	if err != nil {
+		log.Printf("previous battery estimate: %v", err)
+	}
+	for id, b := range recent {
+		b.baseline = cfg.newCapacity[id]
+		b.previousCapacity, b.previousFull = old[id].capacity, old[id].full
+		recent[id] = b
+	}
+	return recent, nil
+}
+
+func appendBatteryQuery(ctx context.Context, card *feishuCard, db *sql.DB, cfg config, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	w := reportWindow{start: now.AddDate(0, 0, -30), end: now}
+	batteries, err := readBatteryTrends(ctx, db, w, cfg)
+	if err != nil {
+		return err
+	}
+	ids := make([]int, 0, len(batteries))
+	for id := range batteries {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	if len(ids) == 0 {
+		card.Elements = append(card.Elements, cardNote("未找到所选车辆。"))
+		return nil
+	}
+	for _, id := range ids {
+		b := batteries[id]
+		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(displayCar(id, b.name) + " · 近 30 天")})
+		appendBatteryUsage(card, w, b)
+	}
+	card.Elements = append(card.Elements, cardNote("估算值受温度、采样和车辆效率影响，不能代替电池健康检测。"))
+	return nil
 }

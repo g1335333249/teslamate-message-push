@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lib/pq"
@@ -23,6 +24,8 @@ type historicalDrive struct {
 	origin, destination        string
 	startReading, endReading   tripReadings
 	route                      tripMap
+	bands                      rangeThresholds
+	environment                driveEnvironment
 }
 
 func readRecentDrives(ctx context.Context, db *sql.DB, selected map[int]bool) ([]historicalDrive, error) {
@@ -30,7 +33,7 @@ func readRecentDrives(ctx context.Context, db *sql.DB, selected map[int]bool) ([
 SELECT d.id, c.id, coalesce(c.name, ''), d.start_date, d.end_date, d.distance,
        `+completedDriveEnergySQL+`,
        d.start_address_id, d.end_address_id, d.start_geofence_id, d.end_geofence_id,
-       a.battery_level, z.battery_level, d.start_rated_range_km, d.end_rated_range_km
+       a.battery_level, z.battery_level, d.start_rated_range_km, d.end_rated_range_km,d.inside_temp_avg,d.outside_temp_avg,d.ascent,d.descent
 FROM drives d JOIN cars c ON c.id = d.car_id
 LEFT JOIN positions a ON a.id = d.start_position_id
 LEFT JOIN positions z ON z.id = d.end_position_id
@@ -49,7 +52,7 @@ LIMIT 3`, sqlIDs(selected))
 		var startRange, endRange sql.NullFloat64
 		if err := rows.Scan(&d.id, &d.carID, &d.carName, &d.start, &d.end, &d.distance, &d.energy,
 			&d.startAddress, &d.endAddress, &d.startGeofence, &d.endGeofence,
-			&from, &to, &startRange, &endRange); err != nil {
+			&from, &to, &startRange, &endRange, &d.environment.inside, &d.environment.outside, &d.environment.ascent, &d.environment.descent); err != nil {
 			return nil, err
 		}
 		if from.Valid && to.Valid && from.V >= 0 && from.V <= 100 && to.V >= 0 && to.V <= 100 {
@@ -172,7 +175,8 @@ func readDrivePlaceNames(ctx context.Context, db *sql.DB, ids pq.Int64Array, que
 	return names
 }
 
-func appendRecentDrives(ctx context.Context, card *feishuCard, db *sql.DB, selected map[int]bool, zone *time.Location, style mapStyle, app *feishuImages) error {
+func appendRecentDrives(ctx context.Context, card *feishuCard, db *sql.DB, selected map[int]bool, zone *time.Location, cfg config, app *feishuImages) error {
+	style := cfg.mapStyle
 	queryCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	drives, err := readRecentDrives(queryCtx, db, selected)
@@ -194,14 +198,42 @@ func appendRecentDrives(ctx context.Context, card *feishuCard, db *sql.DB, selec
 		zoneName = "北京时间"
 	}
 	card.Elements = append(card.Elements, cardNote(fmt.Sprintf("最近 %d 条已结束的行程 · %s", len(drives), zoneName)))
+	routes := make([][]cardElement, len(drives))
+	var workers sync.WaitGroup
+	limit := make(chan struct{}, 2)
+	for i, drive := range drives {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			limit <- struct{}{}
+			defer func() { <-limit }()
+			mapCtx, stopMap := context.WithTimeout(ctx, 9*time.Second)
+			defer stopMap()
+			var uploader *feishuImages
+			if app != nil {
+				copy := *app
+				uploader = &copy
+			}
+			routes[i] = historicalRouteElements(mapCtx, drive, style, uploader)
+		}()
+	}
+	workers.Wait()
 	for i, drive := range drives {
 		if i > 0 {
 			card.Elements = append(card.Elements, cardElement{Tag: "hr"})
 		}
-		card.Elements = append(card.Elements, historicalDriveMetrics(drive, zone)...)
-		mapCtx, stopMap := context.WithTimeout(ctx, 9*time.Second)
-		card.Elements = append(card.Elements, historicalRouteElements(mapCtx, drive, style, app)...)
-		stopMap()
+		drive.bands = cfg.rangeBands
+		route := routes[i]
+		metrics := historicalDriveMetrics(drive, zone)
+		if len(route) > 0 && route[0].Tag == "div" {
+			metrics[0].Text.Content += "\n" + route[0].Text.Content
+			route = route[1:]
+		}
+		card.Elements = append(card.Elements, metrics...)
+		if line := drive.environment.line(); line != "" {
+			card.Elements = append(card.Elements, cardNote(line))
+		}
+		card.Elements = append(card.Elements, route...)
 	}
 	card.Elements = append(card.Elements, cardNote("净耗电按 TeslaMate 的续航差和车辆效率估算。平均速度按行驶里程与行程耗时计算。"))
 	return nil
@@ -245,14 +277,17 @@ func historicalDriveMetrics(d historicalDrive, zone *time.Location) []cardElemen
 	for _, leg := range d.route.legs {
 		gpsDistance += leg.km
 	}
+	period := metricRow(metricColumn("开始时间", start.Format("15:04:05"), start.Format("2006-01-02")), metricColumn("结束时间", end.Format("15:04:05"), end.Format("2006-01-02")))
+	if midnight(start).Equal(midnight(end)) {
+		period = cardNote(cardPeriod(start, end, zone))
+	}
 	return []cardElement{
 		{Tag: "div", Text: plain(displayCar(d.carID, d.carName))},
-		metricRow(metricColumn("开始时间", start.Format("15:04:05"), start.Format("2006-01-02")),
-			metricColumn("结束时间", end.Format("15:04:05"), end.Format("2006-01-02"))),
+		period,
 		metricRow(metricColumn("行程耗时", elapsed, ""), metricColumn("行驶里程", distance, "")),
 		metricRow(metricColumn("平均速度", speed, ""), metricColumn("行驶净耗电", energy, efficiency)),
 		metricRow(metricColumn("本次耗电", battery, batteryDetail), metricColumn("表显续航", ratedRange, rangeDetail)),
-		rangeAchievementMetric(d.startReading.ratedRangeKM, d.endReading.ratedRangeKM, gpsDistance, d.route.hasCompleteGPS()),
+		rangeAchievementMetric(d.startReading.ratedRangeKM, d.endReading.ratedRangeKM, gpsDistance, d.route.hasCompleteGPS(), d.bands),
 	}
 }
 
@@ -273,7 +308,7 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 	case app == nil:
 		elements = append(elements, cardNote("已记录起终点位置。飞书地图图片需要应用的图片上传权限。"))
 	default:
-		imageKey, attribution, err := app.uploadRoute(ctx, d.route, legs, levels, style)
+		imageKey, attribution, err := app.historyImage(ctx, d, legs, levels, style)
 		if err != nil {
 			log.Printf("history map unavailable for drive %d: %v", d.id, err)
 			elements = append(elements, cardNote("路线图片暂时无法上传。"))
