@@ -127,16 +127,32 @@ func ratedRangeDelta(km float64) string {
 	}
 }
 
+func (r *tripMap) hasCompleteGPS() bool {
+	return !r.partial && r.gaps == 0 && r.ended.After(r.started) &&
+		r.first != nil && r.last != nil && r.first.at.Sub(r.started) <= 3*driveGrace && r.ended.Sub(r.last.at) <= 3*driveGrace
+}
+
+func rangeAchievementMetric(from, to *float64, gpsDistance float64, hasCompleteGPS bool) cardElement {
+	achievement, detail := "暂无数据", "GPS 里程 ÷ 表显续航缩减量"
+	if hasCompleteGPS && gpsDistance > 0 && from != nil && to != nil && *from > *to {
+		rate := 100 * (gpsDistance / (*from - *to))
+		if !math.IsInf(rate, 0) {
+			achievement = fmt.Sprintf("%.2f%%", rate)
+			detail = fmt.Sprintf("GPS 里程 %.2f km ÷ 表显续航缩减量", gpsDistance)
+		}
+	}
+	return metricText("续航达成率", achievement, detail)
+}
+
 func tripMetricRows(m tripMetrics, r *tripMap, gpsDistance float64) []cardElement {
 	battery, batteryDetail := batteryChange(m.start.battery, m.end.battery)
 	ratedRange, rangeDetail := ratedRangeChange(m.start.ratedRangeKM, m.end.ratedRangeKM)
 	average, averageDetail := "暂无数据", ""
 	duration := r.ended.Sub(r.started)
-	hasCompleteGPS := !r.partial && r.gaps == 0 && gpsDistance > 0 && duration > 0 &&
-		r.first != nil && r.last != nil && r.first.at.Sub(r.started) <= 3*driveGrace && r.ended.Sub(r.last.at) <= 3*driveGrace
+	hasCompleteGPS := r.hasCompleteGPS()
 	if m.averageSpeed != nil {
 		average = fmt.Sprintf("%.1f km/h", *m.averageSpeed)
-	} else if hasCompleteGPS {
+	} else if hasCompleteGPS && gpsDistance > 0 {
 		average = fmt.Sprintf("%.1f km/h", gpsDistance/duration.Hours())
 		averageDetail = "GPS 估算"
 	}
@@ -148,17 +164,9 @@ func tripMetricRows(m tripMetrics, r *tripMap, gpsDistance float64) []cardElemen
 		}
 	}
 
-	achievement := "暂无数据"
-	if from, to := m.start.ratedRangeKM, m.end.ratedRangeKM; hasCompleteGPS && from != nil && to != nil && *from > *to {
-		rate := 100 * (gpsDistance / (*from - *to))
-		if !math.IsInf(rate, 0) {
-			achievement = fmt.Sprintf("%.2f%%", rate)
-		}
-	}
-
 	return []cardElement{
 		metricRow(metricColumn("本次耗电", battery, batteryDetail), metricColumn("表显续航", ratedRange, rangeDetail)),
-		metricText("续航达成率", achievement, "GPS 里程 ÷ 表显续航缩减量"),
+		rangeAchievementMetric(m.start.ratedRangeKM, m.end.ratedRangeKM, gpsDistance, hasCompleteGPS),
 		metricRow(metricColumn("平均时速", average, averageDetail), metricColumn("最高时速", peak, peakDetail)),
 	}
 }

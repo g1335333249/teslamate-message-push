@@ -241,6 +241,10 @@ func historicalDriveMetrics(d historicalDrive, zone *time.Location) []cardElemen
 	}
 	battery, batteryDetail := batteryChange(d.startReading.battery, d.endReading.battery)
 	ratedRange, rangeDetail := ratedRangeChange(d.startReading.ratedRangeKM, d.endReading.ratedRangeKM)
+	var gpsDistance float64
+	for _, leg := range d.route.legs {
+		gpsDistance += leg.km
+	}
 	return []cardElement{
 		{Tag: "div", Text: plain(displayCar(d.carID, d.carName))},
 		metricRow(metricColumn("开始时间", start.Format("15:04:05"), start.Format("2006-01-02")),
@@ -248,6 +252,7 @@ func historicalDriveMetrics(d historicalDrive, zone *time.Location) []cardElemen
 		metricRow(metricColumn("行程耗时", elapsed, ""), metricColumn("行驶里程", distance, "")),
 		metricRow(metricColumn("平均速度", speed, ""), metricColumn("行驶净耗电", energy, efficiency)),
 		metricRow(metricColumn("本次耗电", battery, batteryDetail), metricColumn("表显续航", ratedRange, rangeDetail)),
+		rangeAchievementMetric(d.startReading.ratedRangeKM, d.endReading.ratedRangeKM, gpsDistance, d.route.hasCompleteGPS()),
 	}
 }
 

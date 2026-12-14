@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image/png"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -48,6 +49,31 @@ func TestHistoricalDriveMetricsUseReportTimezone(t *testing.T) {
 	rows = historicalDriveMetrics(d, zone)
 	if content := rows[3].Columns[1].Elements[0].Content; !strings.Contains(content, "平均能耗暂无数据") {
 		t.Fatalf("missing data should remain explicit: %s", content)
+	}
+}
+
+func TestHistoricalDriveRangeAchievementUsesGPSLegs(t *testing.T) {
+	start := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+	end := start.Add(time.Minute)
+	trace := trip{started: start, ended: end}
+	trace.location(coordinate{}, start)
+	trace.location(coordinate{lon: 0.8035 / 6371 * 180 / math.Pi}, start.Add(30*time.Second))
+	trace.location(coordinate{lon: 1.607 / 6371 * 180 / math.Pi}, end)
+	from, to := 420.0, 418.0
+	d := historicalDrive{
+		carID: 1, start: start, end: end, distance: sql.NullFloat64{Float64: 2.5, Valid: true},
+		startReading: tripReadings{ratedRangeKM: &from}, endReading: tripReadings{ratedRangeKM: &to},
+		route: trace.mapSnapshot(),
+	}
+	rows := historicalDriveMetrics(d, time.UTC)
+	if got := rows[len(rows)-1].Content; !strings.Contains(got, "**80.35%**") || !strings.Contains(got, "GPS 里程 1.61 km") {
+		t.Fatalf("expected the sum of GPS legs in the card, got %q", got)
+	}
+
+	d.route.gaps = 1
+	rows = historicalDriveMetrics(d, time.UTC)
+	if got := rows[len(rows)-1].Content; !strings.Contains(got, "**暂无数据**") {
+		t.Fatalf("expected unavailable with a GPS gap even when the drive has a database distance, got %q", got)
 	}
 }
 
