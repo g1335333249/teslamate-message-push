@@ -15,7 +15,18 @@ import (
 )
 
 func TestFeishuGroupCommandOverWebSocket(t *testing.T) {
-	replies := make(chan feishuCard, 3)
+	t.Setenv("FEISHU_COMMAND_CHAT_IDS", "oc_allowed")
+	t.Setenv("FEISHU_COMMAND_HELP_ALIASES", "菜单, /help,help, 指令")
+	t.Setenv("CAR_IDS", "1")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type reply struct {
+		id   string
+		card feishuCard
+	}
+	replies := make(chan reply, 8)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+larkws.GenEndpointUri, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(larkws.EndpointResp{Data: &larkws.Endpoint{Url: "ws://" + r.Host + "/socket?device_id=1&service_id=2"}})
@@ -27,8 +38,21 @@ func TestFeishuGroupCommandOverWebSocket(t *testing.T) {
 			return
 		}
 		defer ws.Close()
-		for i, chat := range []string{"oc_other", "oc_allowed"} {
-			payload := fmt.Sprintf(`{"schema":"2.0","header":{"event_id":"evt_%d","event_type":"im.message.receive_v1"},"event":{"sender":{"sender_type":"user"},"message":{"message_id":"om_test_%d","chat_id":%q,"chat_type":"group","message_type":"text","content":"{\"text\":\"@_user_1 查车况 1\"}","mentions":[{"key":"@_user_1","mentioned_type":"bot"}]}}}`, i, i, chat)
+		for i, input := range []struct{ chat, text string }{
+			{"oc_other", "@_user_1 查车况 1"},
+			{"oc_allowed", "@_user_1 查车况 1"},
+			{"oc_allowed", "@_user_1 指令"},
+			{"oc_allowed", "@_user_1 查指令"},
+			{"oc_allowed", "@_user_1 /help"},
+			{"oc_other", "@_user_1 菜单"},
+			{"oc_allowed", "菜单"},
+		} {
+			content, err := json.Marshal(map[string]string{"text": input.text})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			payload := fmt.Sprintf(`{"schema":"2.0","header":{"event_id":"evt_%d","event_type":"im.message.receive_v1"},"event":{"sender":{"sender_type":"user"},"message":{"message_id":"om_test_%d","chat_id":%q,"chat_type":"group","message_type":"text","content":%q,"mentions":[{"key":"@_user_1","mentioned_type":"bot"}]}}}`, i, i, input.chat, content)
 			frame := larkws.Frame{Method: int32(larkws.FrameTypeData), Service: 2, Headers: []larkws.Header{
 				{Key: larkws.HeaderType, Value: "event"}, {Key: larkws.HeaderMessageID, Value: fmt.Sprintf("evt_%d", i)},
 				{Key: larkws.HeaderSum, Value: "1"}, {Key: larkws.HeaderSeq, Value: "0"},
@@ -63,10 +87,10 @@ func TestFeishuGroupCommandOverWebSocket(t *testing.T) {
 		body.MsgType, body.Content, body.UUID = raw["msg_type"], raw["content"], raw["uuid"]
 		var card feishuCard
 		if err := json.Unmarshal([]byte(body.Content), &card); err != nil || body.MsgType != "interactive" ||
-			len(body.UUID) != 32 || r.PathValue("id") != "om_test_1" || r.Header.Get("Authorization") != "Bearer test-token" {
+			len(body.UUID) != 32 || r.Header.Get("Authorization") != "Bearer test-token" {
 			t.Errorf("invalid Feishu reply: %+v, message ID %s, decode %v", body, r.PathValue("id"), err)
 		}
-		replies <- card
+		replies <- reply{id: r.PathValue("id"), card: card}
 		fmt.Fprint(w, `{"code":0}`)
 	})
 	server := httptest.NewServer(mux)
@@ -76,7 +100,6 @@ func TestFeishuGroupCommandOverWebSocket(t *testing.T) {
 	percent := 73
 	go func() {
 		defer close(done)
-		cfg := config{commandChats: map[string]bool{"oc_allowed": true}, carIDs: map[int]bool{1: true}, reportZone: time.UTC}
 		app := &feishuImages{baseURL: server.URL, id: "cli_test", secret: "test", client: server.Client()}
 		serveBotCommands(ctx, cfg, app, nil, func() ([]vehicleSnapshot, bool) {
 			return []vehicleSnapshot{{id: 1, name: "演示车辆", state: "charging", battery: &percent}}, true
@@ -86,18 +109,42 @@ func TestFeishuGroupCommandOverWebSocket(t *testing.T) {
 		cancel()
 		<-done
 	}()
-	select {
-	case card := <-replies:
-		if card.Header.Title.Content != "TeslaMate · 查车况" || len(card.Elements) == 0 ||
-			card.Elements[0].Text == nil || !strings.Contains(card.Elements[0].Text.Content, "充电中 · 电量 73%") {
-			t.Fatalf("wrong vehicle reply: %+v", card)
+	expected := map[string]string{"om_test_1": "查车况", "om_test_2": "指令列表", "om_test_3": "指令列表", "om_test_4": "指令列表"}
+	for len(expected) > 0 {
+		select {
+		case message := <-replies:
+			title, ok := expected[message.id]
+			if !ok || message.card.Header.Title.Content != "TeslaMate · "+title {
+				t.Fatalf("unexpected reply to %s: %+v", message.id, message.card)
+			}
+			delete(expected, message.id)
+			body, err := json.Marshal(message.card.Elements)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"充电中 · 电量 73%"}
+			if title == "指令列表" {
+				want = []string{"指令 / 查指令 / 菜单 / help", "查车况 1", "查充电", "最近行程", "本月电费", "需配置 TeslaMate PostgreSQL"}
+			}
+			for _, text := range want {
+				if !strings.Contains(string(body), text) {
+					t.Errorf("reply to %s is missing %q: %s", message.id, text, body)
+				}
+			}
+		case <-ctx.Done():
+			t.Fatalf("missing replies: %v", expected)
 		}
-	case <-ctx.Done():
-		t.Fatal("Feishu command did not send a reply")
 	}
 	select {
 	case <-replies:
-		t.Fatal("an unlisted group received a reply")
+		t.Fatal("an unlisted group or a message without a mention received a reply")
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestFeishuHelpAliasCannotOverrideVehicleCommand(t *testing.T) {
+	t.Setenv("FEISHU_COMMAND_HELP_ALIASES", "/查车况")
+	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "FEISHU_COMMAND_HELP_ALIASES") {
+		t.Fatalf("expected a help alias configuration error, got %v", err)
 	}
 }

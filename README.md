@@ -162,12 +162,13 @@ Compose 的 `usage-data` 卷保存停车掉电、免打扰摘要和飞书已确�
 
 在飞书开放平台选择使用长连接订阅「接收消息」事件 `im.message.receive_v1`。保存前先运行已配置的服务建立长连接，再发布应用的新版本。容器需要能主动连接飞书，长连接不需要发布端口。应用已发布后，在指定群 @应用机器人并发送以下任一命令。
 
+- `指令` 或 `查指令` 显示支持的查询指令和用法。可用 `FEISHU_COMMAND_HELP_ALIASES=帮助,菜单,help` 增加触发词。
 - `查车况` 查询车辆最近的 MQTT 状态和电量。
 - `查充电` 查询充电或插枪状态、最近电量、充电上限和功率。收到预计完成或预约时间时一并展示。
 - `最近行程` 查询最近 3 次已结束的行程。每条展示开始和结束时间、耗时、行驶里程、平均速度、估算净耗电和平均能耗，并附历史 GPS 路线图及起终点地图链接。配置了行程底图时，历史路线也显示道路。功率读数充足的路段按能耗分色。
 - `本月电费` 查询本月至今已结束的充电费用与分类明细。
 
-命令后可加车辆 ID，例如 `查车况 1`。查询范围沿用 `CAR_IDS`。历史命令复用现有的 PostgreSQL 只读权限。自动推送继续使用原有的群 Webhook。[飞书接收消息事件](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive)
+车辆查询指令后可加车辆 ID，例如 `查车况 1`。查询范围沿用 `CAR_IDS`。历史命令复用现有的 PostgreSQL 只读权限。自动推送继续使用原有的群 Webhook。[飞书接收消息事件](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive)
 
 历史路线图片复用飞书自建应用的 `im:resource` 图片上传权限。起终点优先显示 TeslaMate 记录的围栏名或地址，缺少时可用高德逆地理编码补齐。若数据库角色也需要读取 TeslaMate 记录的地点，可额外授予以下只读权限。地点暂时无法识别时，卡片仍保留起终点地图按钮。
 
@@ -199,6 +200,7 @@ Compose 的容器健康检查探测 `/healthz`，可通过 Docker 容器状态�
 | `QUIET_HOURS`、`QUIET_HOURS_BY_CAR` | 全局免打扰时段和分车覆盖，例如 `23:00-07:00`、`1=22:00-08:00,2=off`。留空时关闭。 |
 | `QUIET_MODE` | 默认 `digest`，并入每日摘要。用 `mute` 直接静默常规通知。 |
 | `FEISHU_COMMAND_CHAT_IDS` | 允许主动查询的群 ID，逗号分隔。留空时关闭群内查询。 |
+| `FEISHU_COMMAND_HELP_ALIASES` | 指令列表的额外触发词，英文逗号分隔，例如 `帮助,菜单,help`。默认可发送 `指令` 或 `查指令`。 |
 | `MQTT_POWER_UNIT` | 默认使用 TeslaMate 的 `kw`。如果数据源上报瓦特，设为 `w`。[TeslaMate MQTT 自动发现的功率单位](https://github.com/teslamate-org/teslamate/blob/main/elixir/lib/teslamate/mqtt/pubsub/home_assistant.ex) |
 | `AMAP_WEB_API_KEY` | 可选，高德 Web 服务 API Key，启用国内道路底图与缺失地点的逆地理编码。 |
 | `AMAP_JS_API_KEY` | 可选，高德 Web 端 JS API Key，启用网页的高德交互底图。 |

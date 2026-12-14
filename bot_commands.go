@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,19 +21,43 @@ import (
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 )
 
+const (
+	botHelpCommand = "指令"
+	botHelpAlias   = "查指令"
+)
+
+var vehicleCommands = []struct {
+	name, description string
+	needsPostgres     bool
+}{
+	{"查车况", "查看车辆状态、电量和表显续航。", false},
+	{"查充电", "查看插枪状态、充电功率、目标电量和预计完成时间。", false},
+	{"最近行程", "查看最近 3 次行程的详情和地图。", true},
+	{"本月电费", "查看本月至今已结束的充电费用和分类明细。", true},
+}
+
+func isVehicleCommand(name string) bool {
+	for _, command := range vehicleCommands {
+		if command.name == name {
+			return true
+		}
+	}
+	return false
+}
+
 type botCommand struct {
 	messageID string
 	name      string
 	carID     int
 }
 
-func parseBotCommand(p *larkim.P2MessageReceiveV1, chats map[string]bool) (botCommand, bool) {
+func parseBotCommand(p *larkim.P2MessageReceiveV1, cfg config) (botCommand, bool) {
 	if p == nil || p.Event == nil || p.Event.Message == nil || p.Event.Sender == nil ||
 		p.Event.Sender.SenderType == nil || *p.Event.Sender.SenderType != "user" {
 		return botCommand{}, false
 	}
 	msg := p.Event.Message
-	if msg.ChatType == nil || *msg.ChatType != "group" || msg.ChatId == nil || !chats[*msg.ChatId] ||
+	if msg.ChatType == nil || *msg.ChatType != "group" || msg.ChatId == nil || !cfg.commandChats[*msg.ChatId] ||
 		msg.MessageType == nil || *msg.MessageType != "text" || msg.Content == nil || msg.MessageId == nil ||
 		!strings.HasPrefix(*msg.MessageId, "om_") {
 		return botCommand{}, false
@@ -55,9 +80,11 @@ func parseBotCommand(p *larkim.P2MessageReceiveV1, chats map[string]bool) (botCo
 		return botCommand{}, false
 	}
 	cmd := botCommand{messageID: *msg.MessageId, name: strings.TrimPrefix(fields[0], "/")}
-	switch cmd.name {
-	case "查车况", "查充电", "最近行程", "本月电费":
-	default:
+	if cmd.name == botHelpCommand || cmd.name == botHelpAlias || slices.Contains(cfg.helpAliases, cmd.name) {
+		cmd.name = botHelpCommand
+		return cmd, len(fields) == 1
+	}
+	if !isVehicleCommand(cmd.name) {
 		return botCommand{}, false
 	}
 	if len(fields) == 2 {
@@ -84,7 +111,7 @@ func serveBotCommands(ctx context.Context, cfg config, app *feishuImages, db *sq
 	// the reply token and serializes database reads and outbound replies.
 	requests := make(chan botCommand, 32)
 	handler := dispatcher.NewEventDispatcher("", "").OnP2MessageReceiveV1(func(ctx context.Context, p *larkim.P2MessageReceiveV1) error {
-		command, ok := parseBotCommand(p, cfg.commandChats)
+		command, ok := parseBotCommand(p, cfg)
 		if !ok {
 			return nil
 		}
@@ -170,6 +197,9 @@ func (f *feishuImages) replyCard(ctx context.Context, messageID string, card fei
 }
 
 func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.DB, app *feishuImages, snapshots func() ([]vehicleSnapshot, bool), now time.Time) feishuCard {
+	if cmd.name == botHelpCommand {
+		return botHelpCard(cfg.helpAliases, db != nil)
+	}
 	selected := cfg.carIDs
 	card := newTeslaMateCard(cmd.name, "blue")
 	if cmd.carID != 0 {
@@ -264,6 +294,21 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 	if err != nil {
 		log.Printf("TeslaMate command query failed: %v", err)
 		card.Elements = append(card.Elements, cardNote("暂时无法读取 TeslaMate 数据，请稍后再试。"))
+	}
+	return card
+}
+
+func botHelpCard(aliases []string, hasPostgres bool) feishuCard {
+	card := newTeslaMateCard("指令列表", "blue")
+	card.Elements = append(card.Elements, cardNote("@应用机器人后发送指令名称。多车查询可加车辆 ID，例如「查车况 1」。"))
+	helpNames := strings.Join(append([]string{botHelpCommand, botHelpAlias}, aliases...), " / ")
+	card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(helpNames + " · 查看本列表。")})
+	for _, command := range vehicleCommands {
+		detail := "**" + command.name + "**\n" + command.description
+		if command.needsPostgres && !hasPostgres {
+			detail += "\n需配置 TeslaMate PostgreSQL"
+		}
+		card.Elements = append(card.Elements, cardElement{Tag: "markdown", Content: detail})
 	}
 	return card
 }

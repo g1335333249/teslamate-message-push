@@ -5,9 +5,11 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type config struct {
@@ -34,6 +36,7 @@ type config struct {
 	standbyMinAge     time.Duration
 	homeChargingIDs   map[int]bool
 	commandChats      map[string]bool
+	helpAliases       []string
 	healthDelay       time.Duration
 	healthListen      string
 	healthWebhook     feishu
@@ -241,6 +244,20 @@ func loadConfig() (config, error) {
 				return config{}, fmt.Errorf("FEISHU_COMMAND_CHAT_IDS must contain comma-separated chat IDs beginning with oc_")
 			}
 			cfg.commandChats[id] = true
+		}
+	}
+	for entry := range strings.SplitSeq(os.Getenv("FEISHU_COMMAND_HELP_ALIASES"), ",") {
+		raw := strings.TrimSpace(entry)
+		if raw == "" {
+			continue
+		}
+		alias := strings.TrimPrefix(raw, "/")
+		if alias == "" || strings.IndexFunc(alias, unicode.IsSpace) >= 0 || isVehicleCommand(alias) ||
+			strings.HasPrefix(alias, "@") || strings.HasPrefix(alias, "/") {
+			return config{}, fmt.Errorf("FEISHU_COMMAND_HELP_ALIASES must contain single-word aliases that do not conflict with vehicle commands: %q", raw)
+		}
+		if alias != botHelpCommand && alias != botHelpAlias && !slices.Contains(cfg.helpAliases, alias) {
+			cfg.helpAliases = append(cfg.helpAliases, alias)
 		}
 	}
 	return cfg, nil
