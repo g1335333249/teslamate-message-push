@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -48,7 +49,14 @@ func (m *liveTripMap) publish(pages *tripMapPages, now time.Time, token string, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.pages == pages && m.token != "" {
-		token = m.token
+		if len(m.token) > 16 {
+			expires, _ := strconv.ParseInt(m.token[:16], 16, 64)
+			if expires > now.Unix() {
+				token = m.token
+			} else {
+				pages.live.Delete(m.token)
+			}
+		}
 		for i, name := range names {
 			if name == "" || name == "暂无定位" || name == "暂无地点名称" {
 				names[i] = m.names[i]
@@ -129,7 +137,7 @@ func mapNavigation(ctx context.Context, nav *activeNavigation, plan *navigationP
 func (m *liveTripMap) close(route tripMap) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
+	if m.closed && !(route.hasCompleteGPS() && !m.route.hasCompleteGPS()) {
 		return
 	}
 	if route.last != m.route.last {
@@ -172,4 +180,18 @@ func liveBrowserTrip(route tripMap, fix *gpsFix, names [2]string, zone *time.Loc
 		}
 	}
 	return out
+}
+
+func (m *liveTripMap) saveComparison(text string) {
+	if text == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.route.comparison = text
+	if m.closed && m.pages != nil {
+		if err := m.pages.saveSnapshot(time.Now(), m.token, liveBrowserTrip(m.route, m.fix, m.names, m.pages.zone, m.style, true)); err != nil {
+			log.Printf("save comparison: %v", err)
+		}
+	}
 }

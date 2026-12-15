@@ -79,7 +79,7 @@ func TestFeishuVehicleEventCards(t *testing.T) {
 	cases := []struct {
 		kind, palette, title, detail string
 	}{
-		{driveStart, "blue", "", ""}, {driveEnd, "green", "", ""}, {chargeStart, "blue", "", ""},
+		{chargeLevel, "blue", "", ""}, {unplugReminder, "blue", "", ""}, {parkingSummary, "blue", "", ""}, {driveStart, "blue", "", ""}, {driveEnd, "green", "", ""}, {chargeStart, "blue", "", ""},
 		{chargeEnd, "green", "充电完成", "42% → 80%"}, {chargeInterrupted, "orange", "", "目标 80%"},
 		{lowBattery, "red", "", ""}, {updateAvailable, "purple", "", ""}, {sentryEnergy, "orange", "", ""},
 		{loggerHealth, "red", "", "车辆 #1"},

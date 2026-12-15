@@ -10,6 +10,7 @@ import (
 )
 
 type vehicleUsage struct {
+	homeEstimate                                        estimateTotal
 	insights                                            []cardElement
 	id                                                  int
 	name                                                string
@@ -86,7 +87,7 @@ func addChargeDetails(ctx context.Context, db *sql.DB, carID int, summary *charg
 	var startedAt, endedAt time.Time
 	var seconds float64
 	err := db.QueryRowContext(ctx, `
-SELECT start_battery_level, end_battery_level, charge_energy_added, cost,charge_energy_used,
+SELECT id,geofence_id,start_battery_level, end_battery_level, charge_energy_added, cost,charge_energy_used,
        start_rated_range_km, end_rated_range_km, start_date, end_date,
        extract(epoch FROM end_date - start_date)::double precision
 FROM charging_processes
@@ -94,7 +95,7 @@ WHERE car_id = $1
   AND end_date BETWEEN $2::timestamp - interval '45 seconds' AND $2::timestamp + interval '5 seconds'
   AND ($3::timestamp IS NULL OR start_date BETWEEN $3::timestamp - interval '45 seconds' AND $3::timestamp + interval '5 seconds')
 ORDER BY abs(extract(epoch FROM end_date - $2::timestamp)), id DESC
-LIMIT 1`, carID, summary.end.UTC(), started).Scan(&from, &to, &added, &cost, &used, &startRange, &endRange, &startedAt, &endedAt, &seconds)
+LIMIT 1`, carID, summary.end.UTC(), started).Scan(&summary.id, &summary.fence, &from, &to, &added, &cost, &used, &startRange, &endRange, &startedAt, &endedAt, &seconds)
 	if err == sql.ErrNoRows {
 		return nil
 	}

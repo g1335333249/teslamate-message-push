@@ -79,6 +79,9 @@ func (q *eventOutbox) next(now time.Time) ([]byte, queuedNotification, error) {
 }
 
 func (q *eventOutbox) finish(key []byte, n queuedNotification, digest bool, deliveryErr error, now time.Time) error {
+	return q.complete(key, n, digest, deliveryErr, now, "")
+}
+func (q *eventOutbox) complete(key []byte, n queuedNotification, digest bool, deliveryErr error, now time.Time, status string) error {
 	seq := binary.BigEndian.Uint64(key[40:])
 	var data []byte
 	if deliveryErr != nil {
@@ -94,6 +97,18 @@ func (q *eventOutbox) finish(key []byte, n queuedNotification, digest bool, deli
 	err := q.store.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(outboxBucket)
 		if err := b.Delete(key); err != nil {
+			return err
+		}
+		if status == "" {
+			status = "已发送"
+			if digest {
+				status = "已汇总"
+			}
+			if deliveryErr != nil {
+				status = "重试中"
+			}
+		}
+		if err := q.record(tx, seq, n, status, now); err != nil {
 			return err
 		}
 		if deliveryErr != nil {
@@ -112,6 +127,7 @@ func (q *eventOutbox) finish(key []byte, n queuedNotification, digest bool, deli
 
 func (q *eventOutbox) deliver(ctx context.Context, key []byte, n *queuedNotification, cfg config, db *sql.DB, f feishu) (bool, error) {
 	if len(cfg.carIDs) > 0 && !cfg.carIDs[n.CarID] {
+		n.skipped = true
 		return false, nil
 	}
 	handle, _ := q.live.Load(binary.BigEndian.Uint64(key[40:]))
@@ -121,6 +137,9 @@ func (q *eventOutbox) deliver(ctx context.Context, key []byte, n *queuedNotifica
 		if db != nil {
 			queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			err := addChargeDetails(queryCtx, db, item.carID, item.charge)
+			if err == nil {
+				analyzeCharge(queryCtx, db, item.charge, cfg)
+			}
 			cancel()
 			if err != nil {
 				log.Printf("read charging session for car %d: %v", item.carID, err)
@@ -132,18 +151,20 @@ func (q *eventOutbox) deliver(ctx context.Context, key []byte, n *queuedNotifica
 		}
 	}
 	if !cfg.eventEnabled(n.Kind) {
+		n.skipped = true
 		return false, nil
 	}
 	switch cfg.quiet.action(n.Kind, n.CarID, n.At.In(cfg.reportZone)) {
 	case "digest":
 		return true, nil
 	case "mute":
+		n.skipped = true
 		return false, nil
 	}
 	if n.Card == nil {
 		if db != nil && item.tripMetrics != nil {
-			queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			err := addDriveMetrics(queryCtx, db, item.carID, item.route, item.tripMetrics)
+			queryCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+			err := enrichDrive(queryCtx, db, item.carID, item.route, item.tripMetrics)
 			cancel()
 			if err != nil {
 				log.Printf("read trip metrics for car %d: %v", item.carID, err)
@@ -174,6 +195,18 @@ func (q *eventOutbox) run(ctx context.Context, cfg config, db *sql.DB, f feishu,
 	for ctx.Err() == nil {
 		key, n, err := q.next(time.Now())
 		if err == nil && key != nil {
+			if cfg.retryTTL > 0 && time.Since(laterTime(n.At, n.Requeued)) >= cfg.retryTTL {
+				err = q.complete(key, n, false, nil, time.Now(), "已过期")
+				if err != nil {
+					log.Printf("archive expired delivery: %v", err)
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+					}
+				}
+				continue
+			}
 			digest, deliveryErr := q.deliver(ctx, key, &n, cfg, db, f)
 			if ctx.Err() != nil {
 				return
@@ -181,8 +214,13 @@ func (q *eventOutbox) run(ctx context.Context, cfg config, db *sql.DB, f feishu,
 			if deliveryErr != nil {
 				log.Printf("delivery failed for car %d (%s), retry %d queued: %v", n.CarID, n.Kind, n.Failures+1, deliveryErr)
 			}
-			health.observe(fmt.Sprintf("车辆 #%d 消息投递", n.CarID), deliveryErr == nil, time.Now())
-			err = q.finish(key, n, digest, deliveryErr, time.Now())
+			status := ""
+			if n.skipped {
+				status = "已跳过"
+			} else if !digest {
+				health.observe(fmt.Sprintf("车辆 #%d 消息投递", n.CarID), deliveryErr == nil, time.Now())
+			}
+			err = q.complete(key, n, digest, deliveryErr, time.Now(), status)
 			if err == nil {
 				continue
 			}

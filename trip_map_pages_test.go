@@ -258,16 +258,17 @@ func TestTripStartLinkTracksOnlyItsTripAndKeepsFinalRoute(t *testing.T) {
 
 	mux := http.NewServeMux()
 	pages.register(mux)
-	read := func() browserTrip {
+	readStream := func(params string) browserTrip {
 		t.Helper()
 		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, link+"data.json", nil))
+		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, link+"data.json"+params, nil))
 		var view struct{ Route browserTrip }
 		if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil || response.Code != http.StatusOK {
 			t.Fatalf("failed to load route: %d %s (%v)", response.Code, response.Body, err)
 		}
 		return view.Route
 	}
+	read := func() browserTrip { return readStream("") }
 	if waiting := read(); waiting.State != "driving" || waiting.From != nil || waiting.Current != nil {
 		t.Fatalf("map invented a location before the first report: %+v", waiting)
 	}
@@ -282,6 +283,13 @@ func TestTripStartLinkTracksOnlyItsTripAndKeepsFinalRoute(t *testing.T) {
 		current.Current == nil || current.Current.Point != ([2]float64{31.22, 121.471}) ||
 		current.To != nil || current.FixAt == nil || !current.FixAt.Equal(at.Add(15*time.Second)) || len(current.Segments) == 0 {
 		t.Fatalf("wrong live trajectory: %+v", current)
+	}
+	delta := readStream(fmt.Sprintf("?stream=1&count=1&last=%d", at.Add(3*time.Second).UnixMilli()))
+	if delta.Offset != 1 || len(delta.Samples) != 1 || len(delta.Segments) != 0 || delta.Samples[0].Point != current.Current.Point {
+		t.Fatalf("invalid map delta %+v", delta)
+	}
+	if reset := readStream("?stream=1&count=1&last=1"); reset.Offset != 0 || len(reset.Samples) != 2 {
+		t.Fatal("stale cursor must reset")
 	}
 	locate(1, 130, 121.474) // The latest marker advances across a gap without drawing a false segment.
 	gap := read()

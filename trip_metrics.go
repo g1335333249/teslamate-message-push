@@ -16,6 +16,7 @@ type tripReadings struct {
 }
 
 type tripMetrics struct {
+	driveID                int
 	start, end             tripReadings
 	startAt, endAt         time.Time
 	averageSpeed, maxSpeed *float64
@@ -45,7 +46,7 @@ func addDriveMetrics(ctx context.Context, db *sql.DB, carID int, route *tripMap,
 	var startAt, endAt time.Time
 	var energy, distance sql.NullFloat64
 	err := db.QueryRowContext(ctx, `
-SELECT a.battery_level, z.battery_level,
+SELECT d.id, a.battery_level, z.battery_level,
        d.start_rated_range_km, d.end_rated_range_km,
        d.distance * 3600 / NULLIF(extract(epoch FROM d.end_date - d.start_date), 0),
        d.speed_max, d.start_date, d.end_date, d.distance, `+completedDriveEnergySQL+`,
@@ -59,7 +60,7 @@ WHERE d.car_id = $1
   AND ($3::timestamp IS NULL OR d.start_date BETWEEN $3::timestamp - interval '45 seconds' AND $3::timestamp + interval '5 seconds')
   AND d.end_date > d.start_date
 ORDER BY abs(extract(epoch FROM d.end_date - $2::timestamp)), d.id DESC
-LIMIT 1`, carID, route.ended.UTC(), started).Scan(&from, &to, &startRange, &endRange, &average, &peak, &startAt, &endAt, &distance, &energy, &m.environment.inside, &m.environment.outside, &m.environment.ascent, &m.environment.descent)
+LIMIT 1`, carID, route.ended.UTC(), started).Scan(&m.driveID, &from, &to, &startRange, &endRange, &average, &peak, &startAt, &endAt, &distance, &energy, &m.environment.inside, &m.environment.outside, &m.environment.ascent, &m.environment.descent)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -299,4 +300,41 @@ func tripMetricRows(m tripMetrics, r *tripMap, gpsDistance float64) []cardElemen
 		rows = append(rows, cardNote(line))
 	}
 	return rows
+}
+
+func enrichDrive(ctx context.Context, db *sql.DB, id int, r *tripMap, m *tripMetrics) error {
+	for _, delay := range []time.Duration{0, time.Second, 2 * time.Second} {
+		if delay != 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		if err := addDriveMetrics(ctx, db, id, r, m); err != nil {
+			return err
+		}
+		if m.driveID == 0 {
+			continue
+		}
+		if !r.hasCompleteGPS() || len(r.legs) == 0 {
+			ds := []historicalDrive{{id: m.driveID, carID: id, start: m.startAt, end: m.endAt}}
+			if err := loadDriveTraces(ctx, db, ds); err != nil {
+				return err
+			}
+			if trace := ds[0].route; trace.hasCompleteGPS() && len(trace.legs) > 0 {
+				trace.carID, trace.live = id, r.live
+				*r = trace
+				if r.live != nil {
+					r.live.close(trace)
+				}
+			}
+		}
+		r.comparison = compareDrive(ctx, db, id, m)
+		if r.live != nil {
+			r.live.saveComparison(r.comparison)
+		}
+		return nil
+	}
+	return nil
 }

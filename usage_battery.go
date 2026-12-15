@@ -297,6 +297,13 @@ func appendBatteryQuery(ctx context.Context, card *feishuCard, db *sql.DB, cfg c
 		b := batteries[id]
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(displayCar(id, b.name) + " · 近 30 天")})
 		appendBatteryUsage(card, w, b)
+		h, err := readHealth(ctx, db, id, now)
+		if err != nil {
+			log.Printf("battery health: %v", err)
+			card.Elements = append(card.Elements, cardNote("充电历史分析暂不可用。"))
+		} else {
+			h.append(card, b, now)
+		}
 	}
 	card.Elements = append(card.Elements, cardNote("估算值受温度、采样和车辆效率影响，不能代替电池健康检测。"))
 	return nil

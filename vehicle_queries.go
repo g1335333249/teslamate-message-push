@@ -30,6 +30,7 @@ func (s softwareStatus) line() string {
 }
 
 type vehicleTelemetry struct {
+	heading, elevation     *float64
 	inside, outside, speed *float64
 	fixAt, parkedAt        time.Time
 	software               softwareStatus
@@ -84,7 +85,12 @@ func (v *vehicleTelemetry) apply(field, value string, retained bool) bool {
 	return false
 }
 
-type drainWatches struct{ sentry, standby sentryWatch }
+type drainWatches struct {
+	sentry, standby sentryWatch
+	restored        bool
+	saved           time.Time
+	session         parkingSession
+}
 type parkingObservation struct {
 	mode    string
 	started time.Time
@@ -119,6 +125,7 @@ func (car *vehicle) snapshot(watches *drainWatches) vehicleSnapshot {
 	_, windows := car.parking.sensors["windows_open"]
 	v.doorsKnown = doors && windows
 	if watches != nil {
+		v.session = watches.session
 		for _, w := range []*sentryWatch{&watches.sentry, &watches.standby} {
 			if w.modeKnown && !w.standby {
 				mode := w.mode

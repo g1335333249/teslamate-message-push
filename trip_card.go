@@ -81,6 +81,7 @@ func (f feishu) tripCard(ctx context.Context, item event, style mapStyle, requir
 			metrics = *m
 		}
 		card.Elements = append(card.Elements, tripMetricRows(metrics, route, distance)...)
+		card.Elements = append(card.Elements, route.insightElements()...)
 	}
 	var placeNames <-chan [2]string
 	if style.amap != nil && route.first != nil && !requireImage {
@@ -134,6 +135,14 @@ func (f feishu) tripCard(ctx context.Context, item event, style mapStyle, requir
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(note)})
 	}
 	if buttons := routeMapButtons(route, legs, levels, names, style); len(buttons) > 0 {
+		if item.kind == driveEnd && buttons[0].Text.Content == "打开交互地图" && len(route.series) > 1 {
+			link := buttons[0].URL
+			extra := []cardElement{{Tag: "button", Text: plain("行程详情"), URL: link + "#details", Type: "default"}, {Tag: "button", Text: plain("轨迹回放"), URL: link + "#play", Type: "default"}}
+			if route.comparison != "" {
+				extra = append(extra, cardElement{Tag: "button", Text: plain("路线对比"), URL: link + "#compare", Type: "default"})
+			}
+			card.Elements = append(card.Elements, cardElement{Tag: "action", Actions: extra})
+		}
 		card.Elements = append(card.Elements, cardElement{Tag: "action", Actions: buttons})
 	}
 	return card, nil
@@ -199,6 +208,7 @@ func sampleTripEvent(now time.Time, style mapStyle) event {
 		origin = coordinate{lat: 31.226, lon: 121.468}
 	}
 	previous := gpsFix{origin, route.started}
+	route.series = append(route.series, tripPoint{At: previous.at.UnixMilli(), Point: browserPoint(previous.point)})
 	for step := 1; step <= 10; step++ {
 		next := gpsFix{coordinate{origin.lat + float64(step%3)*0.001, origin.lon + float64(step)*0.002}, route.started.Add(time.Duration(step) * time.Minute)}
 		km := distanceKM(previous.point, next.point)
@@ -207,6 +217,8 @@ func sampleTripEvent(now time.Time, style mapStyle) event {
 			rate = style.highWhKM * 1.2
 		}
 		route.legs = append(route.legs, tripLeg{previous, next, km, km * rate, 60})
+		speed, kw := km*60, km*rate*.06
+		route.series = append(route.series, tripPoint{At: next.at.UnixMilli(), Point: browserPoint(next.point), Speed: &speed, Power: &kw})
 		previous = next
 	}
 	route.first = &route.legs[0].from

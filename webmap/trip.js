@@ -25,7 +25,7 @@ function showLegend(levels) {
   legend.replaceChildren();
   const title = document.createElement('span');
   title.className = 'rate-title';
-  title.textContent = '平均能耗 · Wh/km';
+  title.textContent = replay.legend();
   legend.append(title);
 
   for (const level of [...levels.slice(1), levels[0]]) {
@@ -111,7 +111,8 @@ function routeLayers(route, position) {
   }
   if (end && !same(start, end)) markers.push({ point: end, kind: 'end', label: 'B' });
   if (destination) markers.push({ point: destination, kind: 'destination', label: 'D' });
-  if (current) markers.push({ point: current, kind: 'live', label: same(start, current) ? 'A' : '●' });
+  for(const stop of route.stops||[])markers.push({point:position(stop.point),kind:'pause',label:stop.label});
+  if (current) markers.push({ point: current, kind: 'live', label: route.heading!=null?'▲':same(start, current) ? 'A' : '●' });
   return { paths, markers, remaining };
 }
 
@@ -157,10 +158,14 @@ function createLeafletMap(view) {
         L.polyline(path.points, { color: path.color, weight: 5, interactive: false }).addTo(layers);
       }
       for (const { point, kind, label } of markers) {
-        const icon = L.divIcon({ className: '', iconSize: [30, 30], iconAnchor: [15, 15], html: pin(kind, label) });
+        const node=pin(kind,label);if(label==='▲')node.style.rotate=route.heading+'deg';
+        const icon = L.divIcon({ className: '', iconSize: [30, 30], iconAnchor: [15, 15], html: node });
         L.marker(point, { icon, keyboard: false, zIndexOffset: kind === 'live' ? 1000 : 0 }).addTo(layers);
       }
     },
+    cursor: (()=>{let dot;return p=>{if(!p){dot?.remove();dot=null;return} if(!dot)dot=L.circleMarker(p,{color:'#fff',fillColor:'#294cca',fillOpacity:1,radius:8,weight:3}).addTo(map);else dot.setLatLng(p);dot.bringToFront()}})(),
+    center(p){map.setView(p, Math.max(16,map.getZoom()),{animate:false})},
+    resize(){map.invalidateSize({pan:false})},
     fit() { map.fitBounds(layers.getBounds(), { padding: [30, 36], maxZoom: 20, animate: false }); }
   };
 }
@@ -214,7 +219,7 @@ async function createAMap(view) {
       }
       for (const { point: position, kind, label } of markers) {
         const element = pin(kind, label);
-        element.classList.add('amap-route-pin');
+        element.classList.add('amap-route-pin');if(label==='▲') element.style.rotate=route.heading+'deg';
         overlays.push(new AMap.Marker({
           position, content: element, anchor: 'center', offset: new AMap.Pixel(0, 0),
           zIndex: kind === 'live' ? 120 : 110
@@ -222,6 +227,9 @@ async function createAMap(view) {
       }
       map.add(overlays);
     },
+    cursor: (()=>{let dot;return p=>{if(!p){if(dot)map.remove(dot);dot=null;return}if(!dot){dot=new AMap.Marker({position:point(p),content:pin('cursor','●'),anchor:'center',zIndex:200});map.add(dot)}else dot.setPosition(point(p))}})(),
+    center(p){map.setZoomAndCenter(Math.max(16,map.getZoom()),point(p),true)},
+    resize(){map.resize?.()},
     fit() { map.setFitView(overlays, true, [36, 36, 36, 36], 19); }
   };
   let tileTimeout;
@@ -245,13 +253,16 @@ async function createAMap(view) {
 }
 
 async function readView(provider) {
-  const response = await fetch(provider === 'amap' ? './data.json?map=amap' : './data.json', {
+  const params=new URLSearchParams({stream:'1'});
+  if(provider==='amap')params.set('map','amap');
+  if(renderer)replay.since(params);
+  const response = await fetch('./data.json?'+params, {
     cache: 'no-store',
     signal: AbortSignal.timeout(6000)
   });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('route unavailable');
-  return response.json();
+  const view=await response.json(); replay.merge(view.route);return view;
 }
 
 let renderer;
@@ -260,12 +271,16 @@ let live = true;
 let follow = true;
 let previousShape = '';
 let previousLegend = '';
+let tracking=false;
+const followButton=document.getElementById('follow');
+followButton.onclick=()=>{tracking=true;follow=false;replay.center()};
+new ResizeObserver(()=>renderer?.resize()).observe(container);
 
 for (const action of ['pointerdown', 'wheel', 'keydown']) {
-  container.addEventListener(action, () => { follow = false; });
+  container.addEventListener(action, () => { tracking=false;follow = false; });
 }
 reset.addEventListener('click', () => {
-  follow = true;
+  tracking=false;follow = true;
   renderer.fit();
 });
 
@@ -306,16 +321,17 @@ async function refresh() {
       document.getElementById('basemap-status').textContent = basemapNotice;
       setStatus('');
     }
-    const route = view.route;
+    const route = replay.update(view.route,renderer);
+    followButton.hidden=route.state!=='driving';
     live = route.state === 'driving';
     showStops(route);
     const levels = energyLevels(route);
     const legendKey = JSON.stringify(levels);
     const shape = JSON.stringify([route.from.point, route.to?.point, route.current?.point, route.segments,
-      route.navigation?.destination?.point, route.navigation?.path, legendKey]);
+      route.navigation?.destination?.point, route.navigation?.path, legendKey,route.heading,route.stops]);
     if (shape !== previousShape) {
       renderer.draw(route);
-      if (follow) renderer.fit();
+      if (follow) renderer.fit();else if(tracking&&route.current)renderer.center(route.current.point);
       previousShape = shape;
     }
     if (!route.segments?.length) {

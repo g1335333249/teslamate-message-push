@@ -6,11 +6,11 @@ import (
 	"time"
 )
 
-func appendRecentCharges(ctx context.Context, card *feishuCard, db *sql.DB, selected map[int]bool, zone *time.Location) error {
+func appendRecentCharges(ctx context.Context, card *feishuCard, db *sql.DB, selected map[int]bool, zone *time.Location, cfg config) error {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	rows, err := db.QueryContext(ctx, `
-SELECT c.id, coalesce(c.name,''), cp.geofence_id,cp.address_id,cp.start_date,cp.end_date,
+SELECT cp.id,c.id, coalesce(c.name,''), cp.geofence_id,cp.address_id,cp.start_date,cp.end_date,
  cp.start_battery_level,cp.end_battery_level,cp.start_rated_range_km,cp.end_rated_range_km,
  cp.charge_energy_added,cp.charge_energy_used,cp.cost
 FROM charging_processes cp JOIN cars c ON cp.car_id=c.id
@@ -25,9 +25,10 @@ ORDER BY cp.end_date DESC,cp.id DESC LIMIT 3`, sqlIDs(selected))
 	for rows.Next() {
 		var p historicalDrive
 		var s chargeSummary
-		if err := rows.Scan(&p.carID, &p.carName, &p.startGeofence, &p.startAddress, &s.start, &s.end, &s.from, &s.to, &s.startRangeKM, &s.endRangeKM, &s.added, &s.used, &s.cost); err != nil {
+		if err := rows.Scan(&s.id, &p.carID, &p.carName, &p.startGeofence, &p.startAddress, &s.start, &s.end, &s.from, &s.to, &s.startRangeKM, &s.endRangeKM, &s.added, &s.used, &s.cost); err != nil {
 			return err
 		}
+		s.fence = p.startGeofence
 		s.duration = s.end.Sub(s.start)
 		places = append(places, p)
 		sessions = append(sessions, s)
@@ -49,6 +50,8 @@ ORDER BY cp.end_date DESC,cp.id DESC LIMIT 3`, sqlIDs(selected))
 			p.origin = "地点未记录"
 		}
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(displayCar(p.carID, p.carName) + " · " + p.origin)}, cardNote(cardPeriod(s.start, s.end, zone)))
+		cfg.reportZone = zone
+		analyzeCharge(ctx, db, &s, cfg)
 		appendChargeMetrics(card, s)
 	}
 	return nil

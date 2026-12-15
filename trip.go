@@ -47,6 +47,9 @@ type tripLeg struct {
 }
 
 type trip struct {
+	series                 []tripPoint
+	reading                tripPoint
+	recovered              float64
 	carID                  int
 	started, ended         time.Time
 	partial                bool
@@ -74,6 +77,7 @@ func (t *trip) measure(now time.Time) {
 		if until.After(t.lastPowerAt) {
 			seconds := until.Sub(t.lastPowerAt).Seconds()
 			t.wh += t.kw * seconds / 3.6
+			t.recovered += max(0, -t.kw) * seconds / 3.6
 			t.measuredSeconds += seconds
 		}
 	}
@@ -88,11 +92,21 @@ func (t *trip) power(value string, scale float64, now time.Time) {
 }
 
 func (t *trip) location(point coordinate, now time.Time) {
+	sample := t.reading
+	sample.Point = browserPoint(point)
+	sample.At = now.UnixMilli()
+	sample.Gap = t.last != nil
 	if t.last != nil {
 		delta := now.Sub(t.last.at)
 		km := distanceKM(t.last.point, point)
 		if !t.disconnected && delta > 0 && delta <= maxGPSGap && km <= 0.05+delta.Hours()*300 {
 			t.measure(now)
+			sample.Gap = false
+			sample.Recovered = t.recovered
+			if t.measuredSeconds >= delta.Seconds()*.9 {
+				power := t.wh * 3.6 / t.measuredSeconds
+				sample.Power = &power
+			}
 			t.legs = append(t.legs, tripLeg{
 				from: *t.last, to: gpsFix{point, now}, km: km, wh: t.wh, measuredSeconds: t.measuredSeconds,
 			})
@@ -100,6 +114,8 @@ func (t *trip) location(point coordinate, now time.Time) {
 			t.gaps++
 		}
 	}
+	t.recovered = 0
+	t.series = append(t.series, sample)
 	fix := &gpsFix{point, now}
 	if t.first == nil {
 		t.first = fix
@@ -118,6 +134,8 @@ func (t *trip) finish(notice event, now time.Time) {
 }
 
 type tripMap struct {
+	series         []tripPoint
+	comparison     string
 	carID          int
 	started, ended time.Time
 	first, last    *gpsFix
@@ -129,7 +147,7 @@ type tripMap struct {
 
 func (t *trip) mapSnapshot() tripMap {
 	return tripMap{
-		carID: t.carID, started: t.started, ended: t.ended, first: t.first, last: t.last,
+		series: t.series, carID: t.carID, started: t.started, ended: t.ended, first: t.first, last: t.last,
 		legs: t.legs, partial: t.partial, gaps: t.gaps,
 	}
 }

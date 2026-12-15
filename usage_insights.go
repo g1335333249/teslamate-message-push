@@ -43,7 +43,7 @@ WHERE d.start_date<$2::timestamp AND d.end_date>$1::timestamp AND d.end_date>d.s
  AND ($3::int[] IS NULL OR d.car_id=ANY($3))
 ORDER BY d.end_date,d.id`
 
-func readSamples(ctx context.Context, db *sql.DB, w reportWindow, selected map[int]bool, withGPS bool) (map[int][]driveSample, error) {
+func readSamples(ctx context.Context, db *sql.DB, w reportWindow, selected map[int]bool, withGPS, places bool) (map[int][]driveSample, error) {
 	rows, err := db.QueryContext(ctx, sampleSQL, w.start.UTC(), w.end.UTC(), sqlIDs(selected))
 	if err != nil {
 		return nil, err
@@ -63,7 +63,7 @@ func readSamples(ctx context.Context, db *sql.DB, w reportWindow, selected map[i
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if withGPS && w.kind != daily {
+	if places {
 		loadDrivePlaceNames(ctx, db, drives)
 	}
 	out := make(map[int][]driveSample)
@@ -80,6 +80,9 @@ func readSamples(ctx context.Context, db *sql.DB, w reportWindow, selected map[i
 		for i := range batch {
 			d := &batch[i]
 			drop := drops[start+i]
+			if validTripMetric(drop) {
+				d.dropKM = drop.Float64
+			}
 			var km, delta float64
 			if validTripMetric(drop) && drop.Float64 >= 0.1 && d.route.hasCompleteGPS() {
 				for _, leg := range d.route.legs {
@@ -186,7 +189,7 @@ func appendEnergyQuery(ctx context.Context, card *feishuCard, db *sql.DB, select
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	w := reportWindow{start: midnight(now).AddDate(0, 0, -29), end: now}
-	samples, err := readSamples(ctx, db, w, selected, false)
+	samples, err := readSamples(ctx, db, w, selected, false, false)
 	if err != nil {
 		return err
 	}

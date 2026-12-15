@@ -5,6 +5,8 @@ import "time"
 // Only the inputs needed for enrichment survive a restart. No MQTT, database,
 // webhook or app credentials are serialized. Other alerts already have a card.
 type queuedNotification struct {
+	skipped    bool
+	Requeued   time.Time
 	CarID      int
 	Name, Kind string
 	At         time.Time
@@ -48,6 +50,7 @@ type pendingLeg struct {
 	KM, Wh, Measured float64
 }
 type pendingTrip struct {
+	Series                                []tripPoint
 	Start, End                            time.Time
 	First, Last                           *pendingFix
 	Partial                               bool
@@ -64,7 +67,7 @@ func queuePayload(e event) queuedNotification {
 	if c := e.charge; c != nil {
 		n.Charge = &pendingCharge{c.start, c.end, c.from, c.to, c.target, c.startRangeKM, c.endRangeKM, c.added, c.duration, c.status, c.futureSchedule, c.unplugged}
 	} else if r := e.route; r != nil {
-		t := &pendingTrip{Start: r.started, End: r.ended, First: saveFix(r.first), Last: saveFix(r.last), Partial: r.partial, Gaps: r.gaps, Battery: e.battery, Range: e.ratedRangeKM, Legs: make([]pendingLeg, len(r.legs))}
+		t := &pendingTrip{Series: r.series, Start: r.started, End: r.ended, First: saveFix(r.first), Last: saveFix(r.last), Partial: r.partial, Gaps: r.gaps, Battery: e.battery, Range: e.ratedRangeKM, Legs: make([]pendingLeg, len(r.legs))}
 		for i, l := range r.legs {
 			t.Legs[i] = pendingLeg{*saveFix(&l.from), *saveFix(&l.to), l.km, l.wh, l.measuredSeconds}
 		}
@@ -90,7 +93,7 @@ func (n queuedNotification) event(cfg config, live *liveTripMap) event {
 		e.charge = &chargeSummary{start: c.Start, end: c.End, from: c.From, to: c.To, target: c.Target, startRangeKM: c.StartRange, endRangeKM: c.EndRange, added: c.Added, duration: c.Duration, status: c.Status, futureSchedule: c.Scheduled, unplugged: c.Unplugged}
 	}
 	if t := n.Trip; t != nil {
-		r := &tripMap{carID: n.CarID, started: t.Start, ended: t.End, partial: t.Partial, gaps: t.Gaps, first: t.First.restore(), last: t.Last.restore(), legs: make([]tripLeg, len(t.Legs)), live: live}
+		r := &tripMap{series: t.Series, carID: n.CarID, started: t.Start, ended: t.End, partial: t.Partial, gaps: t.Gaps, first: t.First.restore(), last: t.Last.restore(), legs: make([]tripLeg, len(t.Legs)), live: live}
 		if t.First != nil && t.Last != nil && *t.First == *t.Last {
 			r.last = r.first
 		}

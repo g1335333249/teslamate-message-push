@@ -88,6 +88,9 @@ func (t *browserTrip) toGCJ02() {
 			waypoint.Point = project(waypoint.Point)
 		}
 	}
+	for i := range t.Samples {
+		t.Samples[i].Point = project(t.Samples[i].Point)
+	}
 	for i := range t.Segments {
 		for j, point := range t.Segments[i].Points {
 			t.Segments[i].Points[j] = project(point)

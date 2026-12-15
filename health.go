@@ -162,12 +162,15 @@ func healthCard(items map[string]healthFault, now time.Time) feishuCard {
 	return card
 }
 
-func startHealthServer(address string, monitor *healthMonitor, maps *tripMapPages) (*http.Server, error) {
+func startHealthServer(address string, monitor *healthMonitor, maps *tripMapPages, admin *adminServer) (*http.Server, error) {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return nil, fmt.Errorf("listen for health checks: %w", err)
 	}
 	mux := http.NewServeMux()
+	if admin != nil && admin.cfg.adminPassword != "" {
+		mux.Handle("/admin/", admin)
+	}
 	if maps != nil {
 		maps.register(mux)
 	}
@@ -181,7 +184,7 @@ func startHealthServer(address string, monitor *healthMonitor, maps *tripMapPage
 		}
 		fmt.Fprintln(w, "ok")
 	})
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, IdleTimeout: 15 * time.Second}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 3 * time.Second, IdleTimeout: 15 * time.Second}
 	go func() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Printf("health server failed: %v", err)

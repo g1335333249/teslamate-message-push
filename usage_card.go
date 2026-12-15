@@ -84,6 +84,9 @@ func formatUsageReport(w reportWindow, rows []vehicleUsage, sentry map[int]int, 
 			card.Elements = append(card.Elements, usageCostMetrics(row))
 			showCostNote = true
 		}
+		if row.homeEstimate.sessions > 0 {
+			card.Elements = append(card.Elements, cardNote(row.homeEstimate.line()))
+		}
 		if len(row.chargingKinds) > 0 {
 			appendChargeGroups(&card, row.chargingKinds)
 			showChargeGroups = true

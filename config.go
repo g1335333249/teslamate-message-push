@@ -13,6 +13,14 @@ import (
 )
 
 type config struct {
+	tariff                      tariffSchedule
+	chargeLevels                map[int]bool
+	unplugDelay, parkingMinimum time.Duration
+	commandUsers                map[string]bool
+	retryTTL                    time.Duration
+	outbox                      *eventOutbox
+	health                      *healthMonitor
+
 	broker            string
 	username          string
 	password          string
@@ -42,6 +50,7 @@ type config struct {
 	helpAliases       []string
 	store             *usageStore
 	healthDelay       time.Duration
+	adminPassword     string
 	healthListen      string
 	healthWebhook     feishu
 }
@@ -232,6 +241,15 @@ func loadConfig() (config, error) {
 	}
 	cfg.healthDelay = time.Duration(minutes) * time.Minute
 	cfg.healthListen = strings.TrimSpace(os.Getenv("HEALTH_LISTEN"))
+	cfg.adminPassword = strings.TrimSpace(os.Getenv("ADMIN_PASSWORD"))
+	if cfg.adminPassword != "" {
+		if len([]rune(cfg.adminPassword)) < 16 {
+			return cfg, fmt.Errorf("ADMIN_PASSWORD must be at least 16 characters")
+		}
+		if cfg.healthListen == "" {
+			cfg.healthListen = "127.0.0.1:8090"
+		}
+	}
 	if raw := strings.TrimSpace(os.Getenv("TRIP_MAP_PUBLIC_URL")); raw != "" {
 		publicURL, err := parseTripMapPublicURL(raw)
 		if err != nil {
@@ -280,6 +298,51 @@ func loadConfig() (config, error) {
 			cfg.helpAliases = append(cfg.helpAliases, alias)
 		}
 	}
+	if raw := strings.TrimSpace(os.Getenv("FEISHU_COMMAND_USER_IDS")); raw != "" {
+		cfg.commandUsers = map[string]bool{}
+		for id := range strings.SplitSeq(raw, ",") {
+			id = strings.TrimSpace(id)
+			if !strings.HasPrefix(id, "ou_") || len(id) < 4 || strings.ContainsAny(id, " \t\r\n") {
+				return config{}, fmt.Errorf("invalid FEISHU_COMMAND_USER_IDS open_id")
+			}
+			cfg.commandUsers[id] = true
+		}
+	}
+	hours, err = integerEnv("TRIP_MAP_TTL_HOURS", 168, 1, 720)
+	if err != nil {
+		return config{}, err
+	}
+	if cfg.mapStyle.pages != nil {
+		cfg.mapStyle.pages.ttl = time.Duration(hours) * time.Hour
+	}
+	hours, err = integerEnv("NOTIFICATION_TTL_HOURS", 24, 1, 720)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.retryTTL = time.Duration(hours) * time.Hour
+	cfg.tariff, err = parseTariff(os.Getenv("HOME_CHARGE_TARIFF"))
+	if err != nil {
+		return config{}, err
+	}
+	cfg.chargeLevels, err = idListEnv("CHARGE_NOTIFY_LEVELS")
+	if err != nil {
+		return config{}, err
+	}
+	for n := range cfg.chargeLevels {
+		if n > 100 {
+			return config{}, fmt.Errorf("CHARGE_NOTIFY_LEVELS must be 1..100")
+		}
+	}
+	minutes, err = integerEnv("CHARGE_UNPLUG_MINUTES", 0, 0, 1440)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.unplugDelay = time.Duration(minutes) * time.Minute
+	minutes, err = integerEnv("PARKING_SUMMARY_MINUTES", 60, 0, 10080)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.parkingMinimum = time.Duration(minutes) * time.Minute
 	return cfg, nil
 }
 

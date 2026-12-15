@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -39,10 +40,13 @@ var tripMapAssetVersion = func() string {
 	hash := sha256.New()
 	hash.Write(script)
 	hash.Write(styles)
+	replay, _ := tripMapAssets.ReadFile("webmap/replay.js")
+	hash.Write(replay)
 	return fmt.Sprintf("%x", hash.Sum(nil)[:8])
 }()
 
 type tripMapPages struct {
+	ttl                      time.Duration
 	publicURL                string
 	tileURL, tileAttribution string
 	tileMaxZoom              int
@@ -67,6 +71,11 @@ type browserSegment struct {
 }
 
 type browserTrip struct {
+	Samples []tripPoint `json:"samples,omitempty"`
+	Offset  int         `json:"offset,omitempty"`
+	Spans   [][2]int64  `json:"spans,omitempty"`
+
+	Comparison string             `json:"comparison,omitempty"`
 	From       *browserWaypoint   `json:"from,omitempty"`
 	To         *browserWaypoint   `json:"to,omitempty"`
 	Current    *browserWaypoint   `json:"current,omitempty"`
@@ -88,7 +97,11 @@ func (p *tripMapPages) button(route *tripMap, legs []energyLeg, levels []energyL
 		return cardElement{}, false
 	}
 	now := time.Now()
-	token := fmt.Sprintf("%016x-%s", now.Add(routeLinkTTL).Unix(), rand.Text())
+	ttl := p.ttl
+	if ttl <= 0 {
+		ttl = routeLinkTTL
+	}
+	token := fmt.Sprintf("%016x-%s", now.Add(ttl).Unix(), rand.Text())
 	var err error
 	if route.live != nil {
 		token, err = route.live.publish(p, now, token, names, style)
@@ -105,7 +118,21 @@ func (p *tripMapPages) button(route *tripMap, legs []energyLeg, levels []energyL
 
 func (p *tripMapPages) saveSnapshot(now time.Time, token string, snapshot browserTrip) error {
 	data, err := json.Marshal(snapshot)
-	if err != nil || len(data) > 6<<20 {
+	if err != nil || len(data) > 48<<20 {
+		return fmt.Errorf("interactive map route cannot be stored")
+	}
+	if len(data) > 32<<10 {
+		var buf bytes.Buffer
+		encoder, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if _, err = encoder.Write(data); err != nil {
+			return err
+		}
+		if err = encoder.Close(); err != nil {
+			return err
+		}
+		data = buf.Bytes()
+	}
+	if len(data) > 6<<20 {
 		return fmt.Errorf("interactive map route cannot be stored")
 	}
 	return p.store.saveTripMap(now, token, data)
@@ -116,7 +143,7 @@ func browserPoint(p coordinate) [2]float64 {
 }
 
 func buildBrowserTrip(route *tripMap, legs []energyLeg, levels []energyLevel, names [2]string, zone *time.Location, style mapStyle) browserTrip {
-	out := browserTrip{Bands: [2]float64{style.lowWhKM, style.highWhKM}, Levels: levels}
+	out := browserTrip{Samples: append([]tripPoint(nil), route.series...), Comparison: route.comparison, Bands: [2]float64{style.lowWhKM, style.highWhKM}, Levels: levels}
 	if route.first != nil {
 		out.From = &browserWaypoint{browserPoint(route.first.point), names[0]}
 	}
@@ -134,6 +161,9 @@ func buildBrowserTrip(route *tripMap, legs []energyLeg, levels []energyLevel, na
 	}
 	var last gpsFix
 	for _, leg := range legs {
+		if len(out.Samples) > 0 && (len(out.Spans) == 0 || out.Spans[len(out.Spans)-1][1] != int64(leg.band)) {
+			out.Spans = append(out.Spans, [2]int64{leg.from.at.UnixMilli(), int64(leg.band)})
+		}
 		n := len(out.Segments)
 		if n == 0 || out.Segments[n-1].Band != leg.band || leg.from != last {
 			out.Segments = append(out.Segments, browserSegment{Band: leg.band, Points: [][2]float64{browserPoint(leg.from.point)}})
@@ -180,12 +210,20 @@ func (s *usageStore) readTripMap(token string, now time.Time, includeData bool) 
 		}
 		return nil
 	})
+	if err == nil && bytes.HasPrefix(data, []byte{0x1f, 0x8b}) {
+		reader, e := gzip.NewReader(bytes.NewReader(data))
+		if e != nil {
+			return nil, false, e
+		}
+		defer reader.Close()
+		data, err = io.ReadAll(io.LimitReader(reader, 48<<20))
+	}
 	return data, found, err
 }
 
 func (p *tripMapPages) register(mux *http.ServeMux) {
 	for name, kind := range map[string]string{
-		"leaflet.js": "text/javascript; charset=utf-8", "trip.js": "text/javascript; charset=utf-8",
+		"replay.js": "text/javascript; charset=utf-8", "leaflet.js": "text/javascript; charset=utf-8", "trip.js": "text/javascript; charset=utf-8",
 		"leaflet.css": "text/css; charset=utf-8", "trip.css": "text/css; charset=utf-8",
 		"leaflet.LICENSE": "text/plain; charset=utf-8",
 	} {
@@ -281,6 +319,15 @@ func (p *tripMapPages) serveData(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	route.Source = nil
+	if route.State == "driving" && r.URL.Query().Get("stream") == "1" && len(route.Samples) > 0 {
+		route.Segments = nil
+		count, _ := strconv.Atoi(r.URL.Query().Get("count"))
+		last, _ := strconv.ParseInt(r.URL.Query().Get("last"), 10, 64)
+		if count > 0 && count <= len(route.Samples) && route.Samples[count-1].At == last {
+			route.Offset = count
+			route.Samples = route.Samples[count:]
+		}
+	}
 	var amapScript, amapStatus string
 	if route.From != nil {
 		point := coordinate{lat: route.From.Point[0], lon: route.From.Point[1]}

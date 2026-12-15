@@ -15,6 +15,7 @@ import (
 )
 
 type historicalDrive struct {
+	dropKM                     float64
 	id, carID                  int
 	carName                    string
 	start, end                 time.Time
@@ -69,17 +70,17 @@ func loadDriveTraces(ctx context.Context, db *sql.DB, drives []historicalDrive) 
 	traces := make(map[int]*trip, len(drives))
 	for _, drive := range drives {
 		ids = append(ids, int64(drive.id))
-		traces[drive.id] = &trip{started: drive.start, ended: drive.end}
+		traces[drive.id] = &trip{carID: drive.carID, started: drive.start, ended: drive.end}
 	}
 	// Some TeslaMate records reference end points with no drive_id of their own.
 	rows, err := db.QueryContext(ctx, `
-SELECT d.id, p.date, p.latitude, p.longitude, p.power::text
+SELECT d.id, p.date, p.latitude, p.longitude, p.power::text,p.speed,p.elevation,p.battery_level,p.rated_battery_range_km
 FROM drives d
 CROSS JOIN LATERAL (
-  SELECT id, date, latitude, longitude, power
+  SELECT id, date, latitude, longitude, power,speed,elevation,battery_level,rated_battery_range_km
   FROM positions WHERE drive_id = d.id
   UNION ALL
-  SELECT id, date, latitude, longitude, power
+  SELECT id, date, latitude, longitude, power,speed,elevation,battery_level,rated_battery_range_km
   FROM positions WHERE id IN (d.start_position_id, d.end_position_id) AND drive_id IS DISTINCT FROM d.id
 ) p
 WHERE d.id = ANY($1::int[])
@@ -93,7 +94,8 @@ ORDER BY d.id, p.date, p.id`, ids)
 		var at sql.NullTime
 		var lat, lon sql.NullFloat64
 		var power sql.NullString
-		if err := rows.Scan(&id, &at, &lat, &lon, &power); err != nil {
+		var v tripPoint
+		if err := rows.Scan(&id, &at, &lat, &lon, &power, &v.Speed, &v.Alt, &v.Battery, &v.Range); err != nil {
 			return err
 		}
 		trace := traces[id]
@@ -101,6 +103,7 @@ ORDER BY d.id, p.date, p.id`, ids)
 			trace.breakTrace()
 			continue
 		}
+		trace.reading = v
 		trace.location(coordinate{lat.Float64, lon.Float64}, at.Time)
 		trace.power(power.String, 1, at.Time)
 	}
@@ -109,7 +112,7 @@ ORDER BY d.id, p.date, p.id`, ids)
 	}
 	for i := range drives {
 		trace := traces[drives[i].id]
-		drives[i].route = tripMap{started: trace.started, ended: trace.ended, first: trace.first, last: trace.last, legs: trace.legs, gaps: trace.gaps}
+		drives[i].route = trace.mapSnapshot()
 	}
 	return nil
 }
@@ -230,6 +233,7 @@ func appendRecentDrives(ctx context.Context, card *feishuCard, db *sql.DB, selec
 			route = route[1:]
 		}
 		card.Elements = append(card.Elements, metrics...)
+		card.Elements = append(card.Elements, drive.route.insightElements()...)
 		if line := drive.environment.line(); line != "" {
 			card.Elements = append(card.Elements, cardNote(line))
 		}

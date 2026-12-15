@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"math"
 	"strconv"
 	"strings"
@@ -177,6 +178,10 @@ type geofenceAlert struct {
 }
 
 type chargeSummary struct {
+	id                        int
+	fence                     sql.NullInt64
+	analysis                  *chargeAnalysis
+	estimated                 bool
 	start, end                time.Time
 	from, to, target          *int
 	startRangeKM, endRangeKM  *float64

@@ -15,6 +15,9 @@ func (f feishu) sendEvent(ctx context.Context, item event, style mapStyle) error
 }
 
 func formatVehicleAlert(item event) feishuCard {
+	if item.custom != nil {
+		return *item.custom
+	}
 	if item.kind == sentryEnergy && item.sentry != nil {
 		return formatSentryAlert(item.vehicleName(), *item.sentry)
 	}
@@ -216,7 +219,14 @@ func appendChargeMetrics(card *feishuCard, summary chargeSummary) {
 		card.Elements = append(card.Elements, metricRow(metricColumn("充电效率", fmt.Sprintf("%.1f%%", 100**summary.added / *summary.used), ""), metricColumn("充电损耗", fmt.Sprintf("%.2f kWh", *summary.used-*summary.added), "")))
 	}
 	if summary.cost != nil {
-		card.Elements = append(card.Elements, metricText("本次充电费用", fmt.Sprintf("%.2f", *summary.cost), ""))
+		label := "本次充电费用"
+		if summary.estimated {
+			label = "估算家充分时电费"
+		}
+		card.Elements = append(card.Elements, metricText(label, fmt.Sprintf("%.2f", *summary.cost), ""))
+	}
+	if summary.analysis != nil {
+		summary.analysis.appendTo(card)
 	}
 }
 

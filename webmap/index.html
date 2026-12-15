@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="../assets/leaflet.css">
   <link rel="stylesheet" href="../assets/trip.css?v=__TRIP_ASSET_VERSION__">
   <script defer src="../assets/leaflet.js"></script>
+  <script defer src="../assets/replay.js?v=__TRIP_ASSET_VERSION__"></script>
   <script defer src="../assets/trip.js?v=__TRIP_ASSET_VERSION__"></script>
 </head>
 <body>
@@ -40,6 +41,23 @@
     <p id="map-status" class="map-status" role="status">正在加载路线…</p>
     <div id="legend" class="legend" hidden aria-label="路线能耗图例"></div>
     <button id="fit-route" class="fit-route" type="button" hidden>回到路线</button>
+    <button id="follow" hidden>跟随车辆</button>
   </main>
+  <section class="analysis" hidden id="analysis">
+    <div class="controls">
+      <select id="paint" aria-label="线路着色"><option value="energy">能耗着色</option><option value="s">车速着色</option><option value="a">海拔着色</option></select>
+      <select id="measure" aria-label="变化曲线"><option value="s">车速 km/h</option><option value="w">功率 kW</option><option value="e">能耗 Wh/km</option><option value="a">海拔 m</option><option value="b">电量 %</option><option value="r">续航 km</option></select>
+      <strong id="reading"></strong>
+    </div>
+    <canvas id="curve" aria-label="点击曲线定位到路线"></canvas>
+    <div class="controls" id="player">
+      <button id="play">播放</button>
+      <input id="scrub" type="range" min="0" value="0" aria-label="回放进度">
+      <output id="offset"></output>
+      <select id="rate" aria-label="回放倍速"><option>1</option><option>5</option><option selected>20</option><option>60</option></select>倍
+    </div>
+    <div id="pauses"></div>
+    <details id="details"><summary>行程详情与同路线对比</summary><p id="comparison"></p></details>
+  </section>
 </body>
 </html>

@@ -80,14 +80,15 @@ type browserNavigation struct {
 }
 
 type navigationPlan struct {
-	mu          sync.Mutex
-	target      coordinate
-	path        []coordinate
-	cursor      int
-	lastFixAt   time.Time
-	plannedFrom coordinate
-	nextRequest time.Time
-	inFlight    bool
+	mu            sync.Mutex
+	target        coordinate
+	path          []coordinate
+	cursor        int
+	lastFixAt     time.Time
+	plannedFrom   coordinate
+	nextRequest   time.Time
+	offRouteSince time.Time
+	inFlight      bool
 }
 
 func (p *navigationPlan) remaining(ctx context.Context, fix gpsFix, amap *amapClient, now time.Time) ([][2]float64, string) {
@@ -96,6 +97,16 @@ func (p *navigationPlan) remaining(ctx context.Context, fix gpsFix, amap *amapCl
 	// Replan when the car is off the cached route or has moved substantially.
 	// Clients sharing a trip link also share one request budget.
 	needsPlan := len(path) == 0 || distanceKM(p.plannedFrom, fix.point) >= 0.5
+	if len(path) == 0 && len(p.path) > 1 {
+		if p.offRouteSince.IsZero() {
+			p.offRouteSince = now
+		}
+		if now.Sub(p.offRouteSince) >= 4*time.Second && p.nextRequest.Sub(now) < 10*time.Second {
+			p.nextRequest = now
+		}
+	} else {
+		p.offRouteSince = time.Time{}
+	}
 	if p.inFlight || now.Before(p.nextRequest) || !needsPlan {
 		inFlight := p.inFlight
 		p.mu.Unlock()
@@ -108,6 +119,7 @@ func (p *navigationPlan) remaining(ctx context.Context, fix gpsFix, amap *amapCl
 		return nil, "unavailable"
 	}
 	p.inFlight = true
+	p.offRouteSince = time.Time{}
 	p.nextRequest = now.Add(15 * time.Second)
 	p.mu.Unlock()
 

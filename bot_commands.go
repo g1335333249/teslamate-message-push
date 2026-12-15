@@ -31,6 +31,17 @@ var vehicleCommands = []struct {
 	name, description string
 	needsPostgres     bool
 }{
+	{"查停车", "本次停车时长、耗电与费用。", false},
+	{"查服务", "采集、数据库、地图配置与消息投递状态。", false},
+	{"查配置", "查看已启用功能和阈值。", false},
+	{"查电池健康", "容量趋势、循环和快充占比。", true},
+	{"查充电记录", "近期充电曲线和功率。", true},
+	{"查续航", "根据近 30 天能耗估算剩余里程。", true},
+	{"查通勤", "常走路线与出发时段对比。", true},
+	{"查排行榜", "行程与充电地点排行。", true},
+	{"查历史", "指定日期总结，例如 查历史 2026-12-01。", true},
+	{"查行程", "指定日期行程，例如 查行程 2026-12-01。", true},
+	{"查本年电费", "本年累计费用与充电分类。", true},
 	{"查车况", "查看电量、续航、门窗、温度和车辆状态。", false},
 	{"查充电", "查看插枪状态、充电功率、目标电量和预计完成时间。", false},
 	{"查位置", "查看最近定位、停车时长和导航入口。", false},
@@ -68,6 +79,8 @@ func isVehicleCommand(name string) bool {
 }
 
 type botCommand struct {
+	page      int
+	date      string
 	messageID string
 	name      string
 	carID     int
@@ -77,6 +90,12 @@ func parseBotCommand(p *larkim.P2MessageReceiveV1, cfg config) (botCommand, bool
 	if p == nil || p.Event == nil || p.Event.Message == nil || p.Event.Sender == nil ||
 		p.Event.Sender.SenderType == nil || *p.Event.Sender.SenderType != "user" {
 		return botCommand{}, false
+	}
+	if len(cfg.commandUsers) > 0 {
+		sender := p.Event.Sender.SenderId
+		if sender == nil || sender.OpenId == nil || !cfg.commandUsers[*sender.OpenId] {
+			return botCommand{}, false
+		}
 	}
 	msg := p.Event.Message
 	if msg.ChatType == nil || *msg.ChatType != "group" || msg.ChatId == nil || !cfg.commandChats[*msg.ChatId] ||
@@ -98,7 +117,7 @@ func parseBotCommand(p *larkim.P2MessageReceiveV1, cfg config) (botCommand, bool
 		content.Text = strings.ReplaceAll(content.Text, *mention.Key, " ")
 	}
 	fields := strings.Fields(content.Text)
-	if !mentioned || len(fields) == 0 || len(fields) > 2 {
+	if !mentioned || len(fields) == 0 || len(fields) > 4 {
 		return botCommand{}, false
 	}
 	cmd := botCommand{messageID: *msg.MessageId, name: strings.TrimPrefix(fields[0], "/")}
@@ -107,6 +126,23 @@ func parseBotCommand(p *larkim.P2MessageReceiveV1, cfg config) (botCommand, bool
 		return cmd, len(fields) == 1
 	}
 	if !isVehicleCommand(cmd.name) {
+		return botCommand{}, false
+	}
+	if cmd.name == "查历史" || cmd.name == "查行程" {
+		if len(fields) > 1 {
+			cmd.date = fields[1]
+			fields = append(fields[:1], fields[2:]...)
+			if len(fields) > 1 && cmd.name == "查行程" && strings.HasPrefix(fields[1], "第") && strings.HasSuffix(fields[1], "页") {
+				page, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(fields[1], "第"), "页"))
+				if err != nil || page < 1 {
+					return botCommand{}, false
+				}
+				cmd.page = page
+				fields = append(fields[:1], fields[2:]...)
+			}
+		}
+	}
+	if len(fields) > 2 {
 		return botCommand{}, false
 	}
 	if len(fields) == 2 {
@@ -120,6 +156,7 @@ func parseBotCommand(p *larkim.P2MessageReceiveV1, cfg config) (botCommand, bool
 }
 
 type vehicleSnapshot struct {
+	session        parkingSession
 	id             int
 	name, state    string
 	offline        bool
@@ -255,6 +292,10 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 		}
 		selected = map[int]bool{cmd.carID: true}
 	}
+	cfg.carIDs = selected
+	if cmd.name == "查服务" || cmd.name == "查配置" {
+		return serviceCard(cmd.name, cfg, db != nil)
+	}
 	if !historyCommand(cmd.name) {
 		vehicles, connected := snapshots()
 		sort.Slice(vehicles, func(i, j int) bool { return vehicles[i].id < vehicles[j].id })
@@ -293,6 +334,8 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 				car.appendTires(&card)
 			case "实时行程":
 				car.appendLiveTrip(&card, connected, cfg.mapStyle, now)
+			case "查停车":
+				car.session.append(&card, car, cfg, now)
 			case "查哨兵":
 				car.appendParking(&card, now)
 			}
@@ -315,6 +358,25 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 	}
 	var err error
 	switch cmd.name {
+	case "查历史", "查行程":
+		start, e := time.ParseInLocation("2006-01-02", cmd.date, now.Location())
+		if e != nil || start.After(now) {
+			card.Elements = append(card.Elements, cardNote("请提供有效日期，例如 "+cmd.name+" 2026-12-01 #1。"))
+			return card
+		}
+		w := reportWindow{kind: daily, start: start, end: minTime(now, start.AddDate(0, 0, 1))}
+		if cmd.name == "查历史" {
+			var report feishuCard
+			report, _, err = buildUsageReport(ctx, cfg, cfg.store, db, w)
+			if err == nil {
+				report.Header.Title = card.Header.Title
+				return report
+			}
+		} else {
+			err = appendDayDrives(ctx, &card, db, cfg, w, cmd)
+		}
+	case "查续航", "查通勤", "查排行榜":
+		err = appendAnalysis(ctx, &card, cmd.name, db, cfg, now, snapshots)
 	case "今日总结", "昨日总结", "本周总结", "本月总结", "年度总结":
 		cfg.carIDs = selected
 		var report feishuCard
@@ -323,22 +385,26 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 			report.Header.Title = card.Header.Title
 			return report
 		}
-	case "查电池":
+	case "查电池", "查电池健康":
 		cfg.carIDs = selected
 		err = appendBatteryQuery(ctx, &card, db, cfg, now)
 	case "查能耗":
 		err = appendEnergyQuery(ctx, &card, db, selected, now)
-	case "最近充电":
-		err = appendRecentCharges(ctx, &card, db, selected, now.Location())
+	case "最近充电", "查充电记录":
+		err = appendRecentCharges(ctx, &card, db, selected, now.Location(), cfg)
 	case "最近行程":
 		err = appendRecentDrives(ctx, &card, db, selected, now.Location(), cfg, app)
-	case "本月电费":
+	case "本月电费", "查本年电费":
 		queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		start := midnight(now).AddDate(0, 0, 1-now.Day())
+		if cmd.name == "查本年电费" {
+			start = commandWindow("年度总结", now).start
+		}
 		card.Elements = append(card.Elements, cardNote(start.Format("2006-01-02 15:04")+" → "+now.Format("01-02 15:04")))
 		var groups map[int][]chargeGroup
 		groups, err = readChargeBreakdown(queryCtx, db, reportWindow{start: start, end: now}, selected, cfg.homeChargingIDs)
+		estimates, _ := estimatedHomeCosts(queryCtx, db, cfg, reportWindow{start: start, end: now})
 		ids := make([]int, 0, len(groups))
 		for id := range groups {
 			ids = append(ids, id)
@@ -361,10 +427,13 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 			if priced > 0 {
 				card.Elements = append(card.Elements, cardNote(fmt.Sprintf("已记录费用 %.2f（%d/%d 次）", total, priced, sessionCount)))
 			}
+			if estimates[id].sessions > 0 {
+				card.Elements = append(card.Elements, cardNote(estimates[id].line()))
+			}
 			appendChargeGroups(&card, groups[id])
 		}
 		if len(ids) == 0 && err == nil {
-			card.Elements = append(card.Elements, cardNote("本月暂无已结束的充电记录。"))
+			card.Elements = append(card.Elements, cardNote("本期暂无已结束的充电记录。"))
 		}
 	}
 	if err != nil {

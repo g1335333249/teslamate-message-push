@@ -16,6 +16,9 @@ const (
 	chargePowerDrop      = "charge_power_drop"
 	lowBattery           = "low_battery"
 	navigationLowBattery = "navigation_low_battery"
+	chargeLevel          = "charge_level"
+	unplugReminder       = "unplug_reminder"
+	parkingSummary       = "parking_summary"
 	loggerHealth         = "logger_health"
 	updateAvailable      = "update_available"
 	sentryEnergy         = "sentry_energy"
@@ -26,6 +29,7 @@ const (
 )
 
 var eventTitles = map[string]string{
+	chargeLevel: "充电达到目标提醒", unplugReminder: "充电完成仍未拔枪", parkingSummary: "停车结束总结",
 	loggerHealth: "车辆采集异常", driveStart: "行程开始", driveEnd: "行程结束",
 	chargeStart: "开始充电", chargeEnd: "充电结束",
 	lowBattery: "低电量提醒", updateAvailable: "有软件更新可用",
@@ -41,6 +45,7 @@ var vehicleTopics = []string{"display_name", "state", "battery_level", ratedRang
 var tripTopics = []string{"location", "power"}
 
 type event struct {
+	custom       *feishuCard
 	kind         string
 	software     softwareStatus
 	recovered    bool
@@ -71,6 +76,8 @@ func (e event) vehicleName() string {
 }
 
 type vehicle struct {
+	chargingAlerts  chargingAlerts
+	startingCharge  *event
 	id              int
 	name            string
 	state           string
@@ -150,12 +157,14 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 				tele.fixAt = now
 			}
 			if !retained && car.active != nil {
+				car.active.reading = car.pointReading()
 				car.active.location(point, now)
 				if car.active.live != nil {
 					car.active.live.update(car.active.mapSnapshot())
 				}
 			}
 			if !retained && car.finishing != nil && car.active == nil {
+				car.finishing.reading = car.pointReading()
 				car.finishing.location(point, now)
 			}
 		}
@@ -224,6 +233,7 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			car.lastSpeed, car.lastSpeedAt = nil, time.Time{}
 			tele.speed = startSpeed
 			if !car.active.partial && car.lastFix != nil {
+				car.active.reading = car.pointReading()
 				car.active.location(*car.lastFix, now)
 			}
 			if !car.active.partial && now.Sub(car.lastPowerAt) <= driveGrace {
@@ -320,6 +330,19 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 		car.odometerKM = nonnegativeReading(value)
 		if ending := car.endingTripMetrics(); !retained && ending != nil && car.odometerKM != nil {
 			ending.odometerKM = car.odometerKM
+		}
+	case "elevation", "heading":
+		n, err := strconv.ParseFloat(value, 64)
+		if field == "heading" {
+			tele.heading = nil
+			if err == nil && n >= 0 && n < 360 {
+				tele.heading = &n
+			}
+		} else {
+			tele.elevation = nil
+			if err == nil && n >= -500 && n <= 10000 {
+				tele.elevation = &n
+			}
 		}
 	case "speed":
 		if retained {

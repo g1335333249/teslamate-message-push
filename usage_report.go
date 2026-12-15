@@ -200,6 +200,14 @@ func buildUsageReport(ctx context.Context, cfg config, store *usageStore, db *sq
 			rows[i].chargingKinds = groups[rows[i].id]
 		}
 	}
+	estimates, estimateErr := estimatedHomeCosts(queryCtx, db, cfg, w)
+	if estimateErr != nil {
+		log.Printf("home tariff: %v", estimateErr)
+	} else {
+		for i := range rows {
+			rows[i].homeEstimate = estimates[rows[i].id]
+		}
+	}
 	var comparison *usageComparison
 	if w.kind != daily && !w.sendAt.IsZero() {
 		previous := w.previous()
@@ -235,7 +243,7 @@ func buildUsageReport(ctx context.Context, cfg config, store *usageStore, db *sq
 		sampleTimeout = 45 * time.Second
 	}
 	sampleCtx, stopSamples := context.WithTimeout(ctx, sampleTimeout)
-	samples, sampleErr := readSamples(sampleCtx, db, w, cfg.carIDs, true)
+	samples, sampleErr := readSamples(sampleCtx, db, w, cfg.carIDs, true, w.kind != daily)
 	stopSamples()
 	if sampleErr != nil {
 		log.Printf("report drive details: %v", sampleErr)
