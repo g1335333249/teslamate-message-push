@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,12 +19,12 @@ type quietPolicy struct {
 	mode  string
 }
 
-func loadQuietPolicy() (quietPolicy, error) {
-	hours, err := parseQuietHours(strings.TrimSpace(os.Getenv("QUIET_HOURS")))
+func loadQuietPolicy(values map[string]string) (quietPolicy, error) {
+	hours, err := parseQuietHours(strings.TrimSpace(values["QUIET_HOURS"]))
 	if err != nil {
 		return quietPolicy{}, fmt.Errorf("QUIET_HOURS: %w", err)
 	}
-	quiet := quietPolicy{hours: hours, mode: strings.TrimSpace(os.Getenv("QUIET_MODE"))}
+	quiet := quietPolicy{hours: hours, mode: strings.TrimSpace(values["QUIET_MODE"])}
 	switch quiet.mode {
 	case "":
 		quiet.mode = "digest"
@@ -33,7 +32,7 @@ func loadQuietPolicy() (quietPolicy, error) {
 	default:
 		return quietPolicy{}, fmt.Errorf("QUIET_MODE must be digest or mute")
 	}
-	if raw := strings.TrimSpace(os.Getenv("QUIET_HOURS_BY_CAR")); raw != "" {
+	if raw := strings.TrimSpace(values["QUIET_HOURS_BY_CAR"]); raw != "" {
 		quiet.cars = make(map[int]quietHours)
 		for entry := range strings.SplitSeq(raw, ",") {
 			id, span, ok := strings.Cut(entry, "=")
@@ -137,7 +136,7 @@ func appendQuietDigest(card *feishuCard, counts map[quietCount]int, rows []vehic
 			appendCar()
 			parts, carID = parts[:0], key.carID
 		}
-		parts = append(parts, fmt.Sprintf("%s × %d", eventTitles[key.kind], counts[key]))
+		parts = append(parts, fmt.Sprintf("%s × %d", labelFor(key.kind), counts[key]))
 	}
 	appendCar()
 }

@@ -16,9 +16,8 @@ import (
 
 func TestFeishuGroupCommandOverWebSocket(t *testing.T) {
 	t.Setenv("FEISHU_COMMAND_CHAT_IDS", "oc_allowed")
-	t.Setenv("FEISHU_COMMAND_HELP_ALIASES", "菜单, /help,help, 指令")
 	t.Setenv("CAR_IDS", "1")
-	cfg, err := loadConfig()
+	cfg, err := configWith(map[string]string{"FEISHU_COMMAND_HELP_ALIASES": "菜单, /help,help, 指令"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,8 +142,7 @@ func TestFeishuGroupCommandOverWebSocket(t *testing.T) {
 }
 
 func TestFeishuHelpAliasCannotOverrideVehicleCommand(t *testing.T) {
-	t.Setenv("FEISHU_COMMAND_HELP_ALIASES", "/查车况")
-	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "FEISHU_COMMAND_HELP_ALIASES") {
+	if _, err := configWith(map[string]string{"FEISHU_COMMAND_HELP_ALIASES": "/查车况"}); err == nil || !strings.Contains(err.Error(), "FEISHU_COMMAND_HELP_ALIASES") {
 		t.Fatalf("expected a help alias configuration error, got %v", err)
 	}
 }

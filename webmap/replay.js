@@ -77,6 +77,13 @@ const replay = (() => {
       }
       if(parked<0&&s.s<1)parked=i;
     }
+    if(base.highlights){
+      for(const [label,key,direction] of [['高耗','e',1],['回收','w',-1]]){
+        let best=-1,value=0;
+        samples.forEach((s,i)=>{if(s[key]*direction>value){best=i;value=s[key]*direction}});
+        if(best>=0)stops.push({point:samples[best].p,label,index:best,duration:samples[best][key].toFixed(0)+' '+units[key]});
+      }
+    }
     el('pauses').replaceChildren(...stops.map(stop=>{
       const b=document.createElement('button');
       b.textContent=stop.label+' · '+stop.duration;

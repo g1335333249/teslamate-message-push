@@ -39,6 +39,7 @@ func openTeslaMateDB(dsn string) (*sql.DB, error) {
 }
 
 func readVehicleUsage(ctx context.Context, db *sql.DB, window reportWindow, selected map[int]bool) ([]vehicleUsage, error) {
+	defer timedQuery(time.Now())
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err

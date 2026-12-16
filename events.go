@@ -45,27 +45,28 @@ var vehicleTopics = []string{"display_name", "state", "battery_level", ratedRang
 var tripTopics = []string{"location", "power"}
 
 type event struct {
-	custom       *feishuCard
-	kind         string
-	software     softwareStatus
-	recovered    bool
-	carID        int
-	carName      string
-	battery      *int
-	ratedRangeKM *float64
-	route        *tripMap
-	tripMetrics  *tripMetrics
-	sentry       *sentryAlert
-	charge       *chargeSummary
-	powerDrop    *chargingPowerDrop
-	progress     *chargeWatch
-	navigation   *activeNavigation
-	parking      []string
-	tires        []tireAlert
-	fence        *geofenceAlert
-	observedAt   time.Time
-	occurredAt   time.Time
-	zone         *time.Location
+	custom         *feishuCard
+	locationHidden bool
+	kind           string
+	software       softwareStatus
+	recovered      bool
+	carID          int
+	carName        string
+	battery        *int
+	ratedRangeKM   *float64
+	route          *tripMap
+	tripMetrics    *tripMetrics
+	sentry         *sentryAlert
+	charge         *chargeSummary
+	powerDrop      *chargingPowerDrop
+	progress       *chargeWatch
+	navigation     *activeNavigation
+	parking        []string
+	tires          []tireAlert
+	fence          *geofenceAlert
+	observedAt     time.Time
+	occurredAt     time.Time
+	zone           *time.Location
 }
 
 func (e event) vehicleName() string {

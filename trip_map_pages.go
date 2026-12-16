@@ -46,6 +46,7 @@ var tripMapAssetVersion = func() string {
 }()
 
 type tripMapPages struct {
+	hub                      *settingsHub
 	ttl                      time.Duration
 	publicURL                string
 	tileURL, tileAttribution string
@@ -75,6 +76,7 @@ type browserTrip struct {
 	Offset  int         `json:"offset,omitempty"`
 	Spans   [][2]int64  `json:"spans,omitempty"`
 
+	Highlights bool               `json:"highlights,omitempty"`
 	Comparison string             `json:"comparison,omitempty"`
 	From       *browserWaypoint   `json:"from,omitempty"`
 	To         *browserWaypoint   `json:"to,omitempty"`
@@ -98,6 +100,13 @@ func (p *tripMapPages) button(route *tripMap, legs []energyLeg, levels []energyL
 	}
 	now := time.Now()
 	ttl := p.ttl
+	if p.hub != nil {
+		cfg := p.hub.latest.Load()
+		if !cfg.on("maps") {
+			return cardElement{}, false
+		}
+		ttl = time.Duration(cfg.number("TRIP_MAP_TTL_HOURS")) * time.Hour
+	}
 	if ttl <= 0 {
 		ttl = routeLinkTTL
 	}
@@ -190,6 +199,9 @@ func (s *usageStore) saveTripMap(now time.Time, token string, data []byte) error
 				return err
 			}
 		}
+		if tx.Bucket(extrasBucket).Get([]byte("revoked/"+token)) != nil {
+			return fmt.Errorf("map link revoked")
+		}
 		return bucket.Put([]byte(token), data)
 	})
 }
@@ -254,6 +266,10 @@ func serveTripMapAsset(w http.ResponseWriter, r *http.Request, name, kind string
 }
 
 func (p *tripMapPages) routeData(w http.ResponseWriter, r *http.Request, includeData bool) ([]byte, bool) {
+	if p.hub != nil && !p.hub.latest.Load().on("maps") {
+		http.NotFound(w, r)
+		return nil, false
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	data, found, err := p.store.readTripMap(r.PathValue("token"), time.Now(), includeData)
@@ -319,6 +335,14 @@ func (p *tripMapPages) serveData(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	route.Source = nil
+	if p.hub != nil {
+		cfg := p.hub.latest.Load()
+		route.Highlights = cfg.on("hotspots")
+		if cfg.on("privacy") {
+			zones, _ := cfg.zones()
+			route.hidePlaces(zones)
+		}
+	}
 	if route.State == "driving" && r.URL.Query().Get("stream") == "1" && len(route.Samples) > 0 {
 		route.Segments = nil
 		count, _ := strconv.Atoi(r.URL.Query().Get("count"))

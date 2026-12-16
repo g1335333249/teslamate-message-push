@@ -96,9 +96,8 @@ func TestRangeThresholdsAndShortDrives(t *testing.T) {
 }
 
 func TestBatteryEstimatesAndConfiguration(t *testing.T) {
-	t.Setenv("BATTERY_NEW_KWH", "1:60")
-	t.Setenv("ELECTRICITY_PRICE_PER_KWH", "0.61")
-	cfg, err := loadConfig()
+	values := map[string]string{"BATTERY_NEW_KWH": "1:60", "ELECTRICITY_PRICE_PER_KWH": "0.61"}
+	cfg, err := configWith(values)
 	if err != nil || cfg.prices.electric != .61 {
 		t.Fatal(err)
 	}
@@ -106,8 +105,8 @@ func TestBatteryEstimatesAndConfiguration(t *testing.T) {
 	var card feishuCard
 	appendBatteryUsage(&card, reportWindow{}, b)
 	requireCardText(t, card, "5.00%", "380.0 km", "-10.0 km")
-	t.Setenv("FUEL_PRICE_PER_L", "NaN")
-	if _, err = loadConfig(); err == nil {
+	values["FUEL_PRICE_PER_L"] = "NaN"
+	if _, err = configWith(values); err == nil {
 		t.Fatal("accepted NaN")
 	}
 }

@@ -3,14 +3,21 @@ const $ = id => document.getElementById(id);
 const main = document.querySelector('main'), nav = document.querySelector('nav');
 const tabs = {
   车辆概览:['查车况','实时行程','查位置','查胎压','今日总结','本周总结','本月总结','年度总结'],
-  行程:['最近行程','实时行程','查行程','查历史','查通勤','查排行榜'],
+  功能设置:[],
+  数据中心:['行程日历','电池趋势','停车时间轴','能耗分析'],
+  费用账本:['收支明细','充电明细','充电站'],
+  足迹地图:['路线叠加','热力分布','城市足迹','轨迹导出'],
+  分享管理:[],
+  行程:['最近行程','查本轮','查旅程','查用车分析','查对比','查账本','实时行程','查行程','查历史','查通勤','查排行榜'],
   电池:['查电池健康','查续航','查能耗'],
   充电:['查充电记录','查充电','本月电费','查本年电费'],
   停车与哨兵:['查停车','查哨兵','本月总结','查历史'],
   投递日志:['全部通知','重试中','已过期','已发送'],
   卡片预览:['样例 · 行程结束','样例 · 用车总结','样例 · 停车掉电'],
-  系统:['查服务','查配置']
+  系统:['运行监控','查服务','查配置']
 };
+let flags={},serverDay='',edited=false;
+window.addEventListener('beforeunload',e=>{if(edited){e.preventDefault();e.returnValue=''}});
 let tab='车辆概览', cars=[], epoch=0, timer;
 function node(tag,text,cls){
   const n=document.createElement(tag);
@@ -19,7 +26,7 @@ function node(tag,text,cls){
   return n;
 }
 function signOut(){
-  clearInterval(timer);
+  clearInterval(timer);edited=false;
   epoch++; cars=[];
   ['content','live','charts','car'].forEach(id=>$(id).replaceChildren());
   main.hidden=true;
@@ -28,6 +35,7 @@ function signOut(){
 async function api(path,data){
   const res=await fetch(path,{method:data?'POST':'GET',headers:{'X-TeslaMate':'admin','Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});
   if(res.status===401){signOut();if(path==='api/overview')return null}
+  if(!res.ok&&res.status===400)throw Error((await res.text()).slice(0,250)||'设置无效');
   if(!res.ok)throw Error(({401:'密码有误或登录已过期',429:'尝试次数过多，请稍后再试',409:'通知已进入队列或状态已改变，请刷新'})[res.status]||'暂时无法读取数据，请刷新重试');
   return res.status===204?null:res.json();
 }
@@ -138,15 +146,36 @@ async function refresh(){
     }).catch(()=>{if(ticket===epoch)$('charts').textContent='趋势暂不可用'});
   }
   try{
+    $('tools').hidden=['功能设置','分享管理'].includes(tab);
+    $('period').hidden=!['数据中心','费用账本','足迹地图'].includes(tab);
+    if(!$('period').hidden||tab==='分享管理'){
+      await loadWorkspace(ticket,name,car);return;
+    }
+    if(name==='运行监控'){
+      const d=await api('api/system');
+      if(ticket!==epoch)return;
+      const items=[['进程运行',d.minutes+' 分钟'],['版本',d.version.slice(0,10)]];
+      if(d.requests!=null)items.push(['高德请求 / 失败',d.requests+' / '+d.failures]);
+      if(d.count!=null)items.push(['数据库采样',d.count+' 次'],['平均耗时',d.avg.toFixed(1)+' ms'],['超过 1 秒',d.slow+' 次']);
+      $('content').replaceChildren(metrics(items),node('p','自本次启动以来的服务端高德请求与行程、报表和账本查询采样。','note'));
+      if(flags.audit)$('content').append(grid(['时间','管理操作','来源网段'],(d.audit||[]).map(r=>[stamp(r.At),r.Action,r.Source]),'操作记录'));
+      return;
+    }
+    if(tab==='功能设置'){
+      const result=settingsPanel(await api('api/settings'));
+      if(ticket===epoch)$('content').replaceChildren(result);
+      return;
+    }
     const result=tab==='投递日志'?records(await api('api/records'),name):preview(await api('api/card?'+new URLSearchParams({name,car,day:$('day').value,page:name==='查行程'?$('page').value:1})));
     if(ticket===epoch)$('content').replaceChildren(result);
   }catch(e){if(ticket===epoch)$('content').textContent=e.message}
 }
 function openTab(key){
-  tab=key;$('page').value=1;
+  if(edited&&!confirm('离开功能设置会丢失未保存的修改，继续吗？'))return;
+  edited=false;tab=key;$('page').value=1;
   for(const b of nav.children)b.classList.toggle('active',b.textContent===key);
   $('heading').textContent=key;
-  $('car').hidden=['系统','投递日志'].includes(key);
+  $('car').hidden=['系统','投递日志','功能设置','分享管理'].includes(key);
   $('query').replaceChildren(...tabs[key].map(q=>new Option(q,q)));
   refresh();
 }
@@ -156,7 +185,7 @@ async function overview(first=false){
     const state=await api('api/overview');
     if(!state)return;
     if(!first&&(main.hidden||ticket!==epoch))return;
-    main.hidden=false;$('login').hidden=true;
+    flags=state.flags;serverDay=state.now.slice(0,10);main.hidden=false;$('login').hidden=true;
     const id=$('car').value;
     cars=state.cars;
     $('car').replaceChildren(...cars.map(c=>new Option(c.name,c.id)));
@@ -165,11 +194,11 @@ async function overview(first=false){
     $('status').textContent=state.connected?'●  采集已连接':'○  采集断开 · 仅供参考';
     $('clock').textContent='状态刷新 '+state.now.slice(11,19);
     if(first){
-      $('day').value=state.now.slice(0,10);
+      $('day').value=state.now.slice(0,10);$('from').value=serverDay.slice(0,8)+'01';$('to').value=serverDay;
       tabs.卡片预览=tabs.卡片预览.slice(0,3).concat(state.commands);
       openTab('车辆概览');
       clearInterval(timer);timer=setInterval(()=>overview(),10000);
-    }else if(id!==$('car').value){refresh()}else current();
+    }else if(id!==$('car').value&&tab!=='功能设置'){refresh()}else current();
   }catch(e){if(first){signOut();$('warning').textContent=e.message}else $('status').textContent='连接中断'}
 }
 for(const key of Object.keys(tabs)){
@@ -184,3 +213,52 @@ $('login').onsubmit=async e=>{
 };
 $('logout').onclick=async()=>{try{await api('logout',{});signOut()}catch(e){alert(e.message)}};
 overview(true);
+
+function settingsPanel(data){
+  let prefs=data.settings;
+  const area=node('div'),buttons=node('div',null,'settingsMenu'),groups=new Map();
+  const hint=node('small','版本 '+prefs.Revision+' · 保存在本地数据卷'),save=node('button','保存并生效','primary');
+  const row=node('div',null,'saveBar');
+  row.append(hint,save);
+  const status=[['数据库',data.database],['地图',data.maps],['指令群',data.chats]].map(([k,v])=>k+(v?'已配置':'未配置')).join(' · ');
+  area.append(node('p',status,'note'),buttons);
+  function group(name){
+    if(groups.has(name))return groups.get(name);
+    const panel=node('div',null,'settingsGrid'),button=node('button',name);
+    button.onclick=()=>{
+      for(const b of buttons.children)b.classList.toggle('primary',b===button);
+      for(const section of groups.values())section.hidden=section!==panel;
+    };
+    area.append(panel);buttons.append(button);groups.set(name,panel);return panel;
+  }
+  for(const f of data.fields){
+    const box=node('label',null,f.Switch?'toggle':'entry');
+    const title=node('span',f.Label);
+    const field=node(['routes','access'].includes(f.Key)?'textarea':'input');
+    field.name=f.Key;
+    if(f.Switch){
+      field.type='checkbox';field.checked=prefs.Flags[f.Key];
+    }else{
+      field.value=prefs.Values[f.Key];field.placeholder=f.Default||'可选';
+    }
+    field.oninput=()=>{
+      if(f.Switch)prefs.Flags[f.Key]=field.checked;else prefs.Values[f.Key]=field.value;
+      edited=true;hint.textContent='有未保存的修改';hint.className='';
+    };
+    if(f.Switch&&f.Group==='车辆提醒')title.append(node('small',f.Key));
+    box.append(title,field);group(f.Group).append(box);
+  }
+  buttons.firstChild.click();
+  save.onclick=async()=>{
+    save.disabled=true;
+    const inputs=area.querySelectorAll('input,textarea');inputs.forEach(input=>input.disabled=true);
+    try{
+      const result=await api('api/settings',prefs);
+      edited=false;prefs=result.settings;flags=result.settings.Flags;
+      for(const input of area.querySelectorAll('.entry input,.entry textarea'))input.value=prefs.Values[input.name];
+      hint.textContent='已保存 · 版本 '+prefs.Revision;hint.className='';
+    }catch(e){hint.textContent=e.message;hint.className='bad'}
+    finally{save.disabled=false;inputs.forEach(input=>input.disabled=false)}
+  };
+  area.append(row);return area;
+}

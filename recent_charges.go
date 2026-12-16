@@ -40,7 +40,9 @@ ORDER BY cp.end_date DESC,cp.id DESC LIMIT 3`, sqlIDs(selected))
 		card.Elements = append(card.Elements, cardNote("暂无已结束的充电记录。"))
 		return nil
 	}
-	loadDrivePlaceNames(ctx, db, places)
+	if !cfg.on("privacy") {
+		loadDrivePlaceNames(ctx, db, places)
+	}
 	for i, s := range sessions {
 		if i > 0 {
 			card.Elements = append(card.Elements, cardElement{Tag: "hr"})

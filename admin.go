@@ -45,6 +45,7 @@ func (a *adminServer) login(w http.ResponseWriter, r *http.Request, now time.Tim
 	provided, expected := sha256.Sum256([]byte(credentials.Password)), sha256.Sum256([]byte(a.cfg.adminPassword))
 	if subtle.ConstantTimeCompare(provided[:], expected[:]) != 1 {
 		a.failures++
+		a.cfg.current().audit(r, "密码错误")
 		w.WriteHeader(401)
 		return
 	}
@@ -56,6 +57,7 @@ func (a *adminServer) login(w http.ResponseWriter, r *http.Request, now time.Tim
 			delete(a.sessions, id)
 		}
 	}
+	a.cfg.current().audit(r, "登录成功")
 	token := rand.Text()
 	a.sessions[token] = now.Add(8 * time.Hour)
 	http.SetCookie(w, &http.Cookie{Name: adminCookie, Path: "/admin/", Value: token, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", MaxAge: 28800})
@@ -67,13 +69,13 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	path := r.URL.Path
 	if r.Method == "GET" {
-		if kind := map[string]string{"/admin/": "text/html", "/admin/admin.js": "text/javascript", "/admin/admin.css": "text/css"}[path]; kind != "" {
+		if kind := map[string]string{"/admin/": "text/html", "/admin/leaflet.js": "text/javascript", "/admin/leaflet.css": "text/css", "/admin/insights.js": "text/javascript", "/admin/admin.js": "text/javascript", "/admin/admin.css": "text/css"}[path]; kind != "" {
 			name := path[len("/admin/"):]
 			if name == "" {
 				name = "admin.html"
@@ -116,12 +118,48 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	enc := json.NewEncoder(w)
+	cfg := a.cfg.current()
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(40 * time.Second))
 	switch op {
+	case "GET /admin/api/system":
+		enc.Encode(systemInfo(cfg))
+	case "GET /admin/api/dashboard":
+		a.dashboard(w, r, cfg)
+	case "GET /admin/api/atlas":
+		a.atlasAPI(w, r, cfg)
+	case "GET /admin/api/links", "POST /admin/api/links":
+		a.linksAPI(w, r, cfg)
+	case "GET /admin/api/finance", "POST /admin/api/finance":
+		a.financeAPI(w, r, cfg)
+	case "GET /admin/api/settings", "POST /admin/api/settings":
+		a.settingsAPI(w, r)
 	case "POST /admin/logout":
 		http.SetCookie(w, &http.Cookie{Name: adminCookie, Path: "/admin/", MaxAge: -1, HttpOnly: true})
 		w.WriteHeader(204)
 	case "GET /admin/api/overview":
 		vehicles, connected := a.snapshots()
+		known := map[int]bool{}
+		for _, v := range vehicles {
+			known[v.id] = true
+		}
+		for id := range cfg.carIDs {
+			if !known[id] {
+				vehicles = append(vehicles, vehicleSnapshot{id: id, offline: true})
+			}
+		}
+		if len(vehicles) == 0 && a.db != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			if rows, e := a.db.QueryContext(ctx, "SELECT id,coalesce(name,'') FROM cars ORDER BY id LIMIT 100"); e == nil {
+				defer rows.Close()
+				for rows.Next() {
+					v := vehicleSnapshot{offline: true}
+					if rows.Scan(&v.id, &v.name) == nil {
+						vehicles = append(vehicles, v)
+					}
+				}
+			}
+		}
 		sort.Slice(vehicles, func(i, j int) bool { return vehicles[i].id < vehicles[j].id })
 		cars := []map[string]any{}
 		for _, v := range vehicles {
@@ -130,7 +168,7 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			cars = append(cars, map[string]any{"id": v.id, "name": displayCar(v.id, v.name), "state": v.state, "offline": v.offline, "battery": v.battery, "range": v.ratedRangeKM, "km": v.odometer, "speed": v.telemetry.speed, "inside": v.telemetry.inside, "outside": v.telemetry.outside, "sentry": v.sentry, "locked": v.locked, "batteryAt": v.batteryAt.In(a.cfg.reportZone)})
 		}
-		enc.Encode(map[string]any{"connected": connected, "cars": cars, "now": now, "commands": vehicleCommandsForAdmin()})
+		enc.Encode(map[string]any{"connected": connected, "cars": cars, "now": now, "commands": vehicleCommandsForAdmin(), "flags": featureFlags(cfg)})
 	case "GET /admin/api/week":
 		id, err := strconv.Atoi(r.URL.Query().Get("car"))
 		if err != nil || id < 1 || len(a.cfg.carIDs) > 0 && !a.cfg.carIDs[id] {
@@ -180,7 +218,7 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for i, r := range records {
-			if label := eventTitles[r.Kind]; label != "" {
+			if label := labelFor(r.Kind); label != "" {
 				records[i].Kind = label
 			}
 		}
@@ -234,7 +272,7 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(400)
 				return
 			}
-			enc.Encode(vehicleQueryCard(ctx, cmd, a.cfg, a.db, nil, a.snapshots, now))
+			enc.Encode(vehicleQueryCard(ctx, cmd, cfg, a.db, nil, a.snapshots, now))
 		}
 	default:
 		http.NotFound(w, r)

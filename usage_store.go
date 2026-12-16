@@ -32,7 +32,7 @@ func openUsageStore(dir string) (*usageStore, error) {
 		return nil, err
 	}
 	if err := db.Update(func(tx *bolt.Tx) error {
-		for _, name := range [][]byte{sentryBucket, standbyBucket, sentReportsBucket, quietBucket, tripMapsBucket, outboxBucket, deliveryBucket, parkingBucket} {
+		for _, name := range [][]byte{settingsBucket, extrasBucket, sentryBucket, standbyBucket, sentReportsBucket, quietBucket, tripMapsBucket, outboxBucket, deliveryBucket, parkingBucket} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
 			}

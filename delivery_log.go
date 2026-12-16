@@ -78,7 +78,7 @@ func (q *eventOutbox) records(selected map[int]bool) (out []deliveryRecord, err 
 			if err := json.Unmarshal(v, &r); err != nil {
 				return err
 			}
-			if len(selected) > 0 && !selected[r.Car] {
+			if r.Kind != "updates" && len(selected) > 0 && !selected[r.Car] {
 				continue
 			}
 			r.Payload = nil
@@ -94,7 +94,7 @@ var errCannotRetry = errors.New("消息不可重发或已进入队列")
 func (q *eventOutbox) requeue(id uint64, selected map[int]bool, now time.Time) error {
 	err := q.store.db.Update(func(tx *bolt.Tx) error {
 		var r deliveryRecord
-		if json.Unmarshal(tx.Bucket(deliveryBucket).Get(q.logKey(id)), &r) != nil || len(selected) > 0 && !selected[r.Car] {
+		if json.Unmarshal(tx.Bucket(deliveryBucket).Get(q.logKey(id)), &r) != nil || r.Kind != "updates" && len(selected) > 0 && !selected[r.Car] {
 			return errCannotRetry
 		}
 		b := tx.Bucket(outboxBucket)

@@ -35,13 +35,32 @@ func (q *eventOutbox) key(at time.Time, seq uint64) []byte {
 	return binary.BigEndian.AppendUint64(k, seq)
 }
 
-func (q *eventOutbox) enqueue(item event) error {
+func (q *eventOutbox) enqueue(item event) error { return q.enqueueUnique(item, "") }
+func (q *eventOutbox) enqueueUnique(item event, marker string) error {
 	data, err := json.Marshal(queuePayload(item))
 	if err != nil {
 		return err
 	}
 	var seq uint64
 	err = q.store.db.Update(func(tx *bolt.Tx) error {
+		if marker != "" {
+			records := tx.Bucket(extrasBucket)
+			if records.Get([]byte(marker)) != nil {
+				return nil
+			}
+			if err := records.Put([]byte(marker), []byte(fmt.Sprint(item.observedAt.Unix()))); err != nil {
+				return err
+			}
+		}
+		if item.kind == driveEnd || item.kind == chargeEnd {
+			at := item.occurredAt
+			if at.IsZero() {
+				at = item.observedAt
+			}
+			if e := tx.Bucket(extrasBucket).Put(q.observedKey(item.carID, item.kind, at), []byte(fmt.Sprint(at.Unix()))); e != nil {
+				return e
+			}
+		}
 		b := tx.Bucket(outboxBucket)
 		var err error
 		seq, err = b.NextSequence()
@@ -126,7 +145,7 @@ func (q *eventOutbox) complete(key []byte, n queuedNotification, digest bool, de
 }
 
 func (q *eventOutbox) deliver(ctx context.Context, key []byte, n *queuedNotification, cfg config, db *sql.DB, f feishu) (bool, error) {
-	if len(cfg.carIDs) > 0 && !cfg.carIDs[n.CarID] {
+	if n.Kind != "updates" && len(cfg.carIDs) > 0 && !cfg.carIDs[n.CarID] {
 		n.skipped = true
 		return false, nil
 	}
@@ -150,7 +169,7 @@ func (q *eventOutbox) deliver(ctx context.Context, key []byte, n *queuedNotifica
 			item.kind = n.Kind
 		}
 	}
-	if !cfg.eventEnabled(n.Kind) {
+	if !cfg.enabled(n.Kind) {
 		n.skipped = true
 		return false, nil
 	}
@@ -180,19 +199,45 @@ func (q *eventOutbox) deliver(ctx context.Context, key []byte, n *queuedNotifica
 		} else {
 			card = formatVehicleAlert(item)
 		}
+		if item.route != nil && cfg.on("privacy") {
+			n.LocationHidden = true
+		}
 		n.Card, n.Trip, n.Charge = &card, nil, nil
 	}
 	card := *n.Card
+	if cfg.on("privacy") && !n.LocationHidden && (item.kind == geofenceChange || item.kind == navigationLowBattery || item.kind == parkingSummary || n.Failures > 0 && (item.kind == driveStart || item.kind == driveEnd)) {
+		card = newTeslaMateCard(labelFor(item.kind), "orange")
+		card.Elements = []cardElement{cardNote("已按隐私设置隐藏地点信息")}
+	}
 	if n.Failures > 0 || time.Since(n.At) > time.Minute {
 		card.Elements = append([]cardElement{cardNote("延迟投递 · 记录于 " + n.At.In(cfg.reportZone).Format("2006-01-02 15:04:05"))}, card.Elements...)
 	}
-	return false, f.sendCard(ctx, card)
+	if !n.PrimaryDone {
+		if err := f.sendCard(ctx, card); err != nil {
+			return false, err
+		}
+		n.PrimaryDone = true
+	}
+	for _, chat := range cfg.targets(n.CarID, n.Kind) {
+		if n.SentGroups[chat] {
+			continue
+		}
+		if err := f.images.sendGroup(ctx, chat, key[40:], card); err != nil {
+			return false, err
+		}
+		if n.SentGroups == nil {
+			n.SentGroups = map[string]bool{}
+		}
+		n.SentGroups[chat] = true
+	}
+	return false, nil
 }
 
 func (q *eventOutbox) run(ctx context.Context, cfg config, db *sql.DB, f feishu, health *healthMonitor) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
+		cfg := cfg.current()
 		key, n, err := q.next(time.Now())
 		if err == nil && key != nil {
 			if cfg.retryTTL > 0 && time.Since(laterTime(n.At, n.Requeued)) >= cfg.retryTTL {

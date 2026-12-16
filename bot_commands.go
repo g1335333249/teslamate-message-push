@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 )
@@ -31,6 +32,13 @@ var vehicleCommands = []struct {
 	name, description string
 	needsPostgres     bool
 }{
+	{"查耗电峰值", "近 30 天耗电最多的一天。", true},
+	{"查上周足迹", "上周到达地点。", true},
+	{"查用车分析", "本月气温、均速与通勤成本。", true},
+	{"查对比", "上月同比和季度环比。", true},
+	{"查旅程", "本月合并行程。", true},
+	{"查账本", "本月用车开销及累计费用。", true},
+	{"查本轮", "上次充电结束至今的里程和耗电。", true},
 	{"查停车", "本次停车时长、耗电与费用。", false},
 	{"查服务", "采集、数据库、地图配置与消息投递状态。", false},
 	{"查配置", "查看已启用功能和阈值。", false},
@@ -79,11 +87,12 @@ func isVehicleCommand(name string) bool {
 }
 
 type botCommand struct {
-	page      int
-	date      string
-	messageID string
-	name      string
-	carID     int
+	user, end, token string
+	page             int
+	date             string
+	messageID        string
+	name             string
+	carID            int
 }
 
 func parseBotCommand(p *larkim.P2MessageReceiveV1, cfg config) (botCommand, bool) {
@@ -121,6 +130,19 @@ func parseBotCommand(p *larkim.P2MessageReceiveV1, cfg config) (botCommand, bool
 		return botCommand{}, false
 	}
 	cmd := botCommand{messageID: *msg.MessageId, name: strings.TrimPrefix(fields[0], "/")}
+	if s := p.Event.Sender.SenderId; s != nil && s.OpenId != nil {
+		cmd.user = *s.OpenId
+	}
+	if cfg.on("natural") {
+		zone := cfg.reportZone
+		if zone == nil {
+			zone = time.Local
+		}
+		if n, ok := naturalQuery(content.Text, time.Now().In(zone)); ok {
+			n.user, n.messageID = cmd.user, cmd.messageID
+			return n, true
+		}
+	}
 	if cmd.name == botHelpCommand || cmd.name == botHelpAlias || slices.Contains(cfg.helpAliases, cmd.name) {
 		cmd.name = botHelpCommand
 		return cmd, len(fields) == 1
@@ -182,6 +204,10 @@ func serveBotCommands(ctx context.Context, cfg config, app *feishuImages, db *sq
 	// Keep expensive database and map work off the live query path.
 	live, history := make(chan botCommand, 32), make(chan botCommand, 32)
 	handler := dispatcher.NewEventDispatcher("", "").OnP2MessageReceiveV1(func(ctx context.Context, p *larkim.P2MessageReceiveV1) error {
+		cfg := cfg.current()
+		if !cfg.on("commands") {
+			return nil
+		}
 		command, ok := parseBotCommand(p, cfg)
 		if !ok {
 			return nil
@@ -196,6 +222,21 @@ func serveBotCommands(ctx context.Context, cfg config, app *feishuImages, db *sq
 		default:
 			return fmt.Errorf("vehicle query queue is full")
 		}
+	})
+	handler.OnP2CardActionTrigger(func(_ context.Context, p *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+		resp := &callback.CardActionTriggerResponse{}
+		if cmd, ok := quickAction(cfg.current(), p); ok {
+			requests := live
+			if historyCommand(cmd.name) {
+				requests = history
+			}
+			select {
+			case requests <- cmd:
+			default:
+				return resp, fmt.Errorf("query queue full")
+			}
+		}
+		return resp, nil
 	})
 	done := make(chan struct{})
 	sessionCtx, stop := context.WithCancel(ctx)
@@ -230,9 +271,13 @@ func serveBotCommands(ctx context.Context, cfg config, app *feishuImages, db *sq
 				case <-ctx.Done():
 					return
 				case cmd := <-requests:
+					cfg, allowed := queryScope(cfg.current(), cmd.user)
+					if !allowed {
+						continue
+					}
 					card := vehicleQueryCard(ctx, cmd, cfg, db, reply, snapshots, time.Now().In(cfg.reportZone))
 					replyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-					if err := reply.replyCard(replyCtx, cmd.messageID, card); err != nil && ctx.Err() == nil {
+					if err := reply.replyCard(replyCtx, cmd.messageID, card, cmd.token); err != nil && ctx.Err() == nil {
 						log.Printf("Feishu query reply failed: %v", err)
 					}
 					cancel()
@@ -243,12 +288,12 @@ func serveBotCommands(ctx context.Context, cfg config, app *feishuImages, db *sq
 	workers.Wait()
 }
 
-func (f *feishuImages) replyCard(ctx context.Context, messageID string, card feishuCard) error {
+func (f *feishuImages) replyCard(ctx context.Context, messageID string, card feishuCard, action ...string) error {
 	content, err := json.Marshal(card)
 	if err != nil {
 		return err
 	}
-	digest := sha256.Sum256([]byte(messageID))
+	digest := sha256.Sum256([]byte(messageID + strings.Join(action, "")))
 	body, err := json.Marshal(map[string]string{
 		"msg_type": "interactive", "content": string(content), "uuid": hex.EncodeToString(digest[:16]),
 	})
@@ -281,7 +326,17 @@ func (f *feishuImages) replyCard(ctx context.Context, messageID string, card fei
 
 func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.DB, app *feishuImages, snapshots func() ([]vehicleSnapshot, bool), now time.Time) feishuCard {
 	if cmd.name == botHelpCommand {
-		return botHelpCard(cfg.helpAliases, db != nil)
+		card := botHelpCard(cfg.helpAliases, db != nil)
+		if cfg.on("quick") {
+			row := cardElement{Tag: "action"}
+			for _, name := range shortcuts {
+				if db != nil || !historyCommand(name) {
+					row.Actions = append(row.Actions, cardElement{Tag: "button", Text: plain(name), Type: "default", Value: map[string]string{"query": name}})
+				}
+			}
+			card.Elements = append(card.Elements, row)
+		}
+		return card
 	}
 	selected := cfg.carIDs
 	card := newTeslaMateCard(cmd.name, "blue")
@@ -308,6 +363,13 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 			}
 			if cmd.name == "查充电" {
 				appendChargingProgress(&card, car, connected, now)
+				if connected && !car.offline {
+					query, cancel := context.WithTimeout(ctx, 2*time.Second)
+					for _, line := range chargeAdvice(query, db, cfg, car, now) {
+						card.Elements = append(card.Elements, cardNote(line))
+					}
+					cancel()
+				}
 				continue
 			}
 			label := vehicleStates[car.state]
@@ -330,6 +392,13 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 				car.appendStatus(&card)
 			case "查位置":
 				car.appendPosition(ctx, &card, cfg.mapStyle, now)
+				if !cfg.on("navigate") {
+					for i := range card.Elements {
+						if len(card.Elements[i].Actions) > 1 {
+							card.Elements[i].Actions = card.Elements[i].Actions[:1]
+						}
+					}
+				}
 			case "查胎压":
 				car.appendTires(&card)
 			case "实时行程":
@@ -358,6 +427,37 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 	}
 	var err error
 	switch cmd.name {
+	case "查耗电峰值", "查上周足迹":
+		err = pastHighlight(ctx, db, cfg, &card, now, cmd.name == "查上周足迹")
+	case "查用车分析", "查旅程", "查账本", "查对比":
+		err = detailAnalysis(ctx, db, cfg, cmd.name, now, &card)
+		if len(card.Elements) == 0 && err == nil {
+			card.Elements = append(card.Elements, cardNote("本期暂无可用数据，或对应功能已关闭。"))
+		}
+	case "查本轮":
+		cars, connected := snapshots()
+		for _, v := range cars {
+			if len(selected) > 0 && !selected[v.id] {
+				continue
+			}
+			v.offline = v.offline || !connected
+			if v.state == "charging" {
+				card.Elements = append(card.Elements, cardNote("正在充电，结束后开始新一轮统计。"))
+				continue
+			}
+			report, _, e := cycleReport(ctx, db, cfg, v, now)
+			if e == sql.ErrNoRows {
+				continue
+			}
+			if e != nil {
+				err = e
+				break
+			}
+			card.Elements = append(card.Elements, report.Elements...)
+		}
+		if len(card.Elements) == 0 {
+			card.Elements = append(card.Elements, cardNote("暂无上次充电后的行程记录。"))
+		}
 	case "查历史", "查行程":
 		start, e := time.ParseInLocation("2006-01-02", cmd.date, now.Location())
 		if e != nil || start.After(now) {
@@ -366,6 +466,14 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 		}
 		w := reportWindow{kind: daily, start: start, end: minTime(now, start.AddDate(0, 0, 1))}
 		if cmd.name == "查历史" {
+			if cmd.end != "" {
+				last, e := time.ParseInLocation(time.DateOnly, cmd.end, now.Location())
+				if e != nil || last.Before(start) || last.After(now) || !last.Before(start.AddDate(0, 0, 366)) {
+					card.Elements = append(card.Elements, cardNote("请使用有效日期，区间最多 366 天。"))
+					return card
+				}
+				w.end = minTime(now, last.AddDate(0, 0, 1))
+			}
 			var report feishuCard
 			report, _, err = buildUsageReport(ctx, cfg, cfg.store, db, w)
 			if err == nil {

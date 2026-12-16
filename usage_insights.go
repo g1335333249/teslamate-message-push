@@ -35,7 +35,7 @@ type driveSample struct {
 
 const sampleSQL = `
 SELECT d.id,d.car_id,d.start_date,d.end_date,d.distance,` + completedDriveEnergySQL + `,
- d.start_address_id,d.end_address_id,d.start_geofence_id,d.end_geofence_id,
+ d.start_address_id,d.end_address_id,d.start_geofence_id,d.end_geofence_id,d.outside_temp_avg,
  d.start_rated_range_km-d.end_rated_range_km
 FROM drives d JOIN cars c ON c.id=d.car_id
 CROSS JOIN (SELECT coalesce((SELECT preferred_range::text FROM settings LIMIT 1),'rated') AS range_kind) b
@@ -44,6 +44,7 @@ WHERE d.start_date<$2::timestamp AND d.end_date>$1::timestamp AND d.end_date>d.s
 ORDER BY d.end_date,d.id`
 
 func readSamples(ctx context.Context, db *sql.DB, w reportWindow, selected map[int]bool, withGPS, places bool) (map[int][]driveSample, error) {
+	defer timedQuery(time.Now())
 	rows, err := db.QueryContext(ctx, sampleSQL, w.start.UTC(), w.end.UTC(), sqlIDs(selected))
 	if err != nil {
 		return nil, err
@@ -54,7 +55,7 @@ func readSamples(ctx context.Context, db *sql.DB, w reportWindow, selected map[i
 	for rows.Next() {
 		var d historicalDrive
 		var delta sql.NullFloat64
-		if err := rows.Scan(&d.id, &d.carID, &d.start, &d.end, &d.distance, &d.energy, &d.startAddress, &d.endAddress, &d.startGeofence, &d.endGeofence, &delta); err != nil {
+		if err := rows.Scan(&d.id, &d.carID, &d.start, &d.end, &d.distance, &d.energy, &d.startAddress, &d.endAddress, &d.startGeofence, &d.endGeofence, &d.environment.outside, &delta); err != nil {
 			return nil, err
 		}
 		drives = append(drives, d)

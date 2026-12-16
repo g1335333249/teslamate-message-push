@@ -204,6 +204,10 @@ func (v vehicleSnapshot) appendStatus(card *feishuCard) {
 }
 
 func (v vehicleSnapshot) appendPosition(ctx context.Context, card *feishuCard, style mapStyle, now time.Time) {
+	if style.private {
+		card.Elements = append(card.Elements, cardNote("隐私保护中，已隐藏位置。"))
+		return
+	}
 	if v.fix == nil {
 		if v.fence != "" {
 			card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain("最近位置 · " + v.fence)})
@@ -257,7 +261,7 @@ func (v vehicleSnapshot) appendLiveTrip(card *feishuCard, connected bool, style 
 	if r.partial || r.gaps > 0 {
 		card.Elements = append(card.Elements, cardNote("轨迹不完整，仅统计收到的路段。"))
 	}
-	if v.nav != nil {
+	if v.nav != nil && !style.private {
 		appendNavigation(card, v.nav)
 	}
 	if button, ok := style.pages.button(v.route, legs, levels, [2]string{}, style); ok {

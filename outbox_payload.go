@@ -5,17 +5,20 @@ import "time"
 // Only the inputs needed for enrichment survive a restart. No MQTT, database,
 // webhook or app credentials are serialized. Other alerts already have a card.
 type queuedNotification struct {
-	skipped    bool
-	Requeued   time.Time
-	CarID      int
-	Name, Kind string
-	At         time.Time
-	Charge     *pendingCharge
-	Trip       *pendingTrip
-	Card       *feishuCard
-	Failures   int
-	LastError  string
-	RetryAt    time.Time
+	skipped        bool
+	PrimaryDone    bool
+	LocationHidden bool
+	SentGroups     map[string]bool
+	Requeued       time.Time
+	CarID          int
+	Name, Kind     string
+	At             time.Time
+	Charge         *pendingCharge
+	Trip           *pendingTrip
+	Card           *feishuCard
+	Failures       int
+	LastError      string
+	RetryAt        time.Time
 }
 
 type pendingCharge struct {
@@ -63,7 +66,7 @@ type pendingTrip struct {
 }
 
 func queuePayload(e event) queuedNotification {
-	n := queuedNotification{CarID: e.carID, Name: e.carName, Kind: e.kind, At: e.observedAt}
+	n := queuedNotification{LocationHidden: e.locationHidden, CarID: e.carID, Name: e.carName, Kind: e.kind, At: e.observedAt}
 	if c := e.charge; c != nil {
 		n.Charge = &pendingCharge{c.start, c.end, c.from, c.to, c.target, c.startRangeKM, c.endRangeKM, c.added, c.duration, c.status, c.futureSchedule, c.unplugged}
 	} else if r := e.route; r != nil {

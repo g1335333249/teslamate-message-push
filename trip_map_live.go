@@ -96,6 +96,9 @@ func (m *liveTripMap) addTelemetry(ctx context.Context, out *browserTrip, fix *g
 	matches := !m.closed && (out.Source == nil || m.route.partial ||
 		m.route.started.Sub(out.Source.Started).Abs() <= 45*time.Second)
 	speed, nav, plan := m.speed, m.navigation, m.plan
+	if m.pages != nil && m.pages.hub != nil && m.pages.hub.latest.Load().on("privacy") {
+		nav = nil
+	}
 	m.mu.Unlock()
 	if !matches {
 		return

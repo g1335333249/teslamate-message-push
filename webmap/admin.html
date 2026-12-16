@@ -1,18 +1,19 @@
 <!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TeslaMate · 车辆管理</title><link rel="stylesheet" href="admin.css"><script src="admin.js" defer></script>
+<title>TeslaMate · 车辆管理</title><link rel="stylesheet" href="leaflet.css"><link rel="stylesheet" href="admin.css"><script src="leaflet.js" defer></script><script src="insights.js" defer></script><script src="admin.js" defer></script>
 </head><body>
 <form id="login" hidden>
 <strong class="brand">TeslaMate</strong><h1>登录车辆管理</h1>
 <label>管理密码<input type="password" id="password" autocomplete="current-password" required></label>
 <button class="primary">登录</button><small id="warning" role="alert"></small></form>
 <main hidden>
-<header><strong class="brand">TeslaMate</strong><span id="status"></span><select id="car" aria-label="车辆"></select><button id="logout">退出</button></header>
+<header><strong class="brand">TeslaMate</strong><span id="status"></span><button id="theme" aria-label="切换明暗主题">◐</button><select id="car" aria-label="车辆"></select><button id="logout">退出</button></header>
 <nav aria-label="功能"></nav>
 <section><div class="row"><h1 id="heading"></h1><small id="clock"></small></div>
 <div id="live"></div>
 <div id="charts"></div>
 <div class="row" id="tools"><select id="query" aria-label="查询内容"></select><input type="date" id="day" aria-label="查询日期"><input id="page" type="number" min="1" value="1" aria-label="行程页码" hidden><button id="refresh">刷新</button></div>
+<div class="row" id="period" hidden><label>从 <input type="date" id="from"></label><label>至 <input type="date" id="to"></label><button id="apply">查询</button></div>
 <div id="content" aria-live="polite"></div></section>
 </main></body></html>

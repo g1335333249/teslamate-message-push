@@ -2,17 +2,20 @@
 
 订阅现有 TeslaMate 的 MQTT 数据，向飞书群发送中文车辆通知。行程卡片展示起点和能耗路线，停车时可以提醒哨兵开启期间的掉电。配置只读 PostgreSQL 连接后，可按时发送每日、每周、每月和年度用车总结。
 
-| 事件配置值 | 触发条件 |
+**从旧版本升级请先阅读[配置迁移与清理清单](UPGRADE.md)。** 车辆事件、报表、地图、费用和运维开关统一在 `/admin/ → 功能设置` 管理。点击「保存并生效」后配置写入 `usage-data` 卷，服务按下一次事件或任务周期应用新值。切换功能分组会保留草稿，离开页面前请先保存。
+
+| 分群规则中的事件名称 | 触发条件 |
 | --- | --- |
 | `drive_start` | 车辆进入行驶状态，发送开始时间、表显续航和起点地图 |
 | `drive_end` | 车辆离开行驶状态，发送起止时间、分色轨迹、里程、耗电与表显续航变化、平均时速和最高时速 |
 | `charge_start` | 车辆进入充电状态，发送开始时间、电量和表显续航 |
 | `charge_end` | 充电结束时发送起止时间、电量和表显续航变化、目标电量、充入电量与用时 |
 | `charge_interrupted` | 充电中出现无供电，或停止充电时已知电量仍低于目标值，展示开始、中断时间和表显续航变化 |
-| `charge_level` | 充电跨过设定电量时提醒。默认关闭，可配置 `CHARGE_NOTIFY_LEVELS` |
-| `unplug_reminder` | 充电完成但仍插枪，延时提醒一次。默认关闭，可配置 `CHARGE_UNPLUG_MINUTES` |
-| `parking_summary` | 连续停车达到 `PARKING_SUMMARY_MINUTES`（默认 60 分钟）后，下次行驶时发送停车总结 |
 | `charge_power_drop` | 充电功率持续降到本次观测参考功率的一半或以下，符合条件时每次充电提醒一次 |
+| `charge_level` | 跨过后台指定的充电电量时提醒，默认关闭 |
+| `unplug_reminder` | 充电完成仍未拔枪时延迟提醒，默认关闭 |
+| `parking_summary` | 停车达最短时长后，下次行驶时总结停车用电，默认 60 分钟 |
+| `geofence` | 到达或离开后台指定的 TeslaMate 围栏时提醒，默认关闭 |
 | `low_battery` | 电量从阈值以上降到阈值或以下，默认 20% |
 | `navigation_low_battery` | 行驶时，车机预计到达电量达到或低于阈值，每次设置目的地提醒一次 |
 | `update_available` | 软件更新可用，下载或安装进度跨过 50% 和 100% 时提醒 |
@@ -21,23 +24,22 @@
 | `standby_drain` | 哨兵关闭期间连续观测到停车至少 6 小时，电量累计下降至少 4% 时提醒一次 |
 | `parking_safety` | 停车后默认等待 5 分钟，提醒仍未上锁或未关的车门、车窗和前后备厢 |
 | `tire_pressure` | 车辆新上报胎压告警时显示对应车轮与最近读数 |
-| `geofence` | 到达或离开 `GEOFENCE_NAMES` 中指定的 TeslaMate 地理围栏 |
 
 停车安全提醒在同一次停车期间最多发送一次。车辆上报有人在车内时暂停计时，人员离开后重新计时。同一车轮的胎压异常在恢复后可以再次触发，短时间内多个车轮的告警合并为一张卡片。
 
 充电中断使用橙色卡片，替代同一次充电的常规结束卡片。车辆已上报完成、已达到目标、已拔枪或正在等待下一次预约充电时，按常规结束处理。手动停止和车辆设置导致的停止也可能低于目标值，卡片显示车辆上报的状态。配置 `TESLAMATE_DATABASE_URL` 后，充电小结优先使用匹配的 TeslaMate 记录，数据库暂时不可用时使用 MQTT 观测数据。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
-充电降功率提醒要求参考功率至少 6 kW、下调持续至少 3 分钟并有后续充电读数、电量不高于 75% 且距离目标至少 10%。降功率也可能来自车辆调节或充电桩限流。导航提醒使用车机上报的预计到达电量，与高德地图配置无关。阈值默认 10%，可设置 `NAVIGATION_LOW_BATTERY_PERCENT=15` 调整，设为 `0` 关闭。若使用了 `EVENTS` 白名单，加入对应事件名称即可启用。
+充电降功率提醒要求参考功率至少 6 kW、下调持续至少 3 分钟并有后续充电读数、电量不高于 75% 且距离目标至少 10%。降功率也可能来自车辆调节或充电桩限流。导航提醒使用车机上报的预计到达电量，与高德地图配置无关。阈值默认 10%，可在「车辆提醒」中调整或关闭。
 
 行程和充电时间按 `REPORT_TIMEZONE` 显示到秒，默认北京时间。哨兵耗电、停车异常掉电和用车总结按实际记录显示表显续航变化。升级前保存的停车掉电记录仍计入电量统计，日报、周报和月报会注明续航变化的覆盖范围。
 
-地点提醒按需启用。在 TeslaMate 中创建地理围栏，再在 `.env` 填写 `GEOFENCE_NAMES=家,公司`，名称需和 TeslaMate 中一致。如果已经设置了 `EVENTS`，同时在列表里加入 `geofence`。首次收到的围栏名称用于建立位置基线。
+在 TeslaMate 中创建地理围栏，再在「车辆提醒」中开启「地点提醒」，填写围栏名称，例如 `家,公司`。名称需和 TeslaMate 一致。首次收到的围栏名称用于建立位置基线。
 
 ## 通知优先级和免打扰
 
-设置 `QUIET_HOURS=23:00-07:00` 可以在指定时段减少常规推送。时段使用 `REPORT_TIMEZONE`，支持跨午夜。用 `QUIET_HOURS_BY_CAR=1=22:00-08:00,2=off` 可以为车辆覆盖全局时段或关闭免打扰。
+设置 「全局免打扰」为 `23:00-07:00` 可以在指定时段减少常规推送。时段使用 `REPORT_TIMEZONE`，支持跨午夜。用 「分车免打扰」为 `1=22:00-08:00,2=off` 可以为车辆覆盖全局时段或关闭免打扰。
 
-车辆采集异常及恢复、车未锁、胎压异常、充电中断、低电量、导航到达电量偏低、哨兵及其他异常停车掉电照常发送。常规通知默认计入早上 10:00 的日报摘要，设置 `QUIET_MODE=mute` 可以直接静默。摘要按车辆和事件类型计数。单独使用 MQTT 时，服务也可发送独立的每日消息摘要。
+车辆采集异常及恢复、车未锁、胎压异常、充电中断、低电量、导航到达电量偏低、哨兵及其他异常停车掉电照常发送。常规通知默认计入早上 10:00 的日报摘要，设置 「免打扰方式」为 `mute` 可以直接静默。摘要按车辆和事件类型计数。单独使用 MQTT 时，服务也可发送独立的每日消息摘要。
 
 ## Docker Compose 部署
 
@@ -56,7 +58,7 @@ docker compose logs -f teslamate-message-push
 
 ## 更新服务
 
-首次执行 `git pull --ff-only` 下载更新脚本。以后在项目目录执行：
+从环境变量版升级时，请保留旧容器、数据卷和 `.env`，按照[首次迁移说明](UPGRADE.md)操作。之后每次在项目目录执行以下命令即可。
 
 ```sh
 ./update.sh
@@ -77,7 +79,7 @@ docker compose logs -f teslamate-message-push
 
 开始卡片显示起点 A，结束卡片显示实际收到的 GPS 轨迹及终点 B。服务在状态转换后等待两秒接收可能晚到的定位。配置 PostgreSQL 后，行程尚未入库时再间隔 1 秒、2 秒重查，尽量补全读数和缺失轨迹。查询失败时使用已采集的 MQTT 数据。充电开始卡片等待约 3 秒接收电压、电流和功率，保留原始开始时间。图片权限未配置或上传失败时，行程卡片仍可查看已知的起终点链接。
 
-行程结束卡片按功率采样估算动能回收量和占放电量的比例，功率覆盖不足 90% 或轨迹不完整时省略。静止时长来自相邻低速采样。设置 `ELECTRICITY_PRICE_PER_KWH` 可估算行驶电费。数据库记录充足时，显示相对过去 30 天的能耗变化，并按同向起终点围栏或地址匹配过去 90 天最近 12 次行程，对比耗时、能耗与续航达成率。
+行程结束卡片按功率采样估算动能回收量和占放电量的比例，功率覆盖不足 90% 或轨迹不完整时省略。静止时长来自相邻低速采样。设置 「电费估算单价」 可估算行驶电费。数据库记录充足时，显示相对过去 30 天的能耗变化，并按同向起终点围栏或地址匹配过去 90 天最近 12 次行程，对比耗时、能耗与续航达成率。
 
 行程结束卡片按起终点电量差显示耗电，例如电量从 82% 到 77% 时显示「下降5%」，并展示 TeslaMate 的额定续航读数及变化量。已连接 PostgreSQL 时优先采用匹配的已完成行程。实时数据来自 MQTT，平均时速用里程表增量除以行程时长，最高时速显示本次观测峰值。里程表数据缺失时，可用完整 GPS 轨迹估算平均时速。缺失指标会标注「暂无数据」。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
@@ -99,7 +101,7 @@ docker compose logs -f teslamate-message-push
 
 配置 `TESLAMATE_DATABASE_URL` 后，旧链接或服务重启导致追踪中断的链接，可在找到唯一匹配的 TeslaMate 行程时从数据库补齐轨迹。缺少车辆 ID 的旧链接只在单车数据库中尝试补齐，并核对开始时间和起点。
 
-如果自定义了 `EVENTS`，请包含 `drive_start` 以接收行程开始卡片。
+在「车辆提醒」中打开「行程开始」即可接收出发卡片。
 
 在 `.env` 设置飞书使用者的设备能访问的地址。如果反向代理在同一个 Docker 网络，可按下例配置并将该地址下的 `/trip-maps/` 转发给 `teslamate-message-push:8090`，保留请求路径。执行 `./update.sh` 后重新查询最近行程，或等待下一条行程通知。
 
@@ -149,7 +151,7 @@ GRANT SELECT ON TABLE public.cars, public.settings, public.drives, public.positi
 
 估算满电表显与可用容量使用相同样本，并分别与之前 90 天的有效样本对比。容量估值受温度、标定与采样影响，不能用于判定真实电池健康度。
 
-`查电池` 和所有周期总结都按车选择基准。已有 `BATTERY_NEW_KWH` 的车辆沿用手动值。留空时优先读取 [TeslaMate 车辆设置](https://github.com/teslamate-org/teslamate/pull/6059) 中保存的 `car_settings.usable_kwh_new`。此值由用户填写。仅在当前数据库已有此列、设置过该值且希望读取它时，才需要给报表账号额外的读取权限。
+`查电池` 和所有周期总结都按车选择基准。已有 「新车容量」 的车辆沿用手动值。留空时优先读取 [TeslaMate 车辆设置](https://github.com/teslamate-org/teslamate/pull/6059) 中保存的 `car_settings.usable_kwh_new`。此值由用户填写。仅在当前数据库已有此列、设置过该值且希望读取它时，才需要给报表账号额外的读取权限。
 
 ```sql
 GRANT SELECT (id, usable_kwh_new) ON TABLE public.car_settings TO teslamate_report;
@@ -159,9 +161,9 @@ GRANT SELECT (id, usable_kwh_new) ON TABLE public.car_settings TO teslamate_repo
 
 周报、月报和年报对比上一完整周期的里程、平均能耗和已记录的哨兵停车掉电。缺少哨兵掉电记录时卡片标明缺少记录。已有充电费用时显示记账金额与覆盖次数，费用和里程均完整时显示本期充电费用除以本期行驶里程得到的每百公里费用。金额沿用 TeslaMate 中记录的币种。
 
-周报、月报和年报按家充、超充和其他三类显示已结束的充电次数、充入电量、记账费用、已记费用占比和单位电量价格。填写 `HOME_CHARGE_GEOFENCE_IDS=5,8` 可指定家充围栏 ID，ID 可在 TeslaMate 的围栏编辑地址中查看。超充根据 TeslaMate 充电记录识别。均价按同时记录费用和电量的会话计算，取用电量与充入电量中的较大值作为计价电量。两种电量均记录且用电量不低于充入电量时，另外显示估算差值与覆盖次数。[TeslaMate 充电面板](https://github.com/teslamate-org/teslamate/blob/main/grafana/dashboards/charges.json)
+周报、月报和年报按家充、超充和其他三类显示已结束的充电次数、充入电量、记账费用、已记费用占比和单位电量价格。填写 「家充围栏 ID」为 `5,8` 可指定家充围栏 ID，ID 可在 TeslaMate 的围栏编辑地址中查看。超充根据 TeslaMate 充电记录识别。均价按同时记录费用和电量的会话计算，取用电量与充入电量中的较大值作为计价电量。两种电量均记录且用电量不低于充入电量时，另外显示估算差值与覆盖次数。[TeslaMate 充电面板](https://github.com/teslamate-org/teslamate/blob/main/grafana/dashboards/charges.json)
 
-配置 `HOME_CHARGE_GEOFENCE_IDS` 后，可再设 `HOME_CHARGE_TARIFF=00:00=0.31,08:00=0.65,22:00=0.31`。按报告时区从 00:00 起递增填写每度电价。仅对未记录费用、充电增量采样足够的家充估算，按相邻采样间的能量增量分摊各时段，用电量可用且不低于充入量时按用电量折算。跨报告边界的会话按重叠时长分摊。估算和实际记账分开列出。充电结束和最近充电卡片按可用采样展示功率曲线、峰值、每 20% 电量区间的平均功率，以及观测到 10% 至 80% 的耗时。
+配置 「家充围栏 ID」 后，可再设 「家充分时电价」为 `00:00=0.31,08:00=0.65,22:00=0.31`。按报告时区从 00:00 起递增填写每度电价。仅对未记录费用、充电增量采样足够的家充估算，按相邻采样间的能量增量分摊各时段，用电量可用且不低于充入量时按用电量折算。跨报告边界的会话按重叠时长分摊。估算和实际记账分开列出。充电结束和最近充电卡片按可用采样展示功率曲线、峰值、每 20% 电量区间的平均功率，以及观测到 10% 至 80% 的耗时。
 
 可以用群 Webhook 发送一张演示总结卡片，预览分栏和指标排版。演示使用模拟数据，无需 PostgreSQL 连接，也不会计入定时发送记录。
 
@@ -169,11 +171,11 @@ GRANT SELECT (id, usable_kwh_new) ON TABLE public.car_settings TO teslamate_repo
 docker compose run --rm teslamate-message-push --test-report-card
 ```
 
-停车总结显示停车地点、观测时长、哨兵开启时长、开关哨兵两段的掉电、总电量及续航变化。有 `SENTRY_BATTERY_KWH` 或手动 `BATTERY_NEW_KWH` 时估算耗电，配置电价后同时估算费用。充电会结束本次停车观测。断线前的观测保存至本地卷，30 分钟内重连且停车模式、电量与记录一致时恢复提醒进度，断线期间的掉电不计入统计。
+停车总结显示停车地点、观测时长、哨兵开启时长、开关哨兵两段的掉电、总电量及续航变化。有 「停车估算容量」 或手动 「新车容量」 时估算耗电，配置电价后同时估算费用。充电会结束本次停车观测。断线前的观测保存至本地卷，30 分钟内重连且停车模式、电量与记录一致时恢复提醒进度，断线期间的掉电不计入统计。
 
-哨兵提醒默认每累计下降 2% 触发一次，同一停车期间回升后再次跌到已记录电量时不会重复计入。设置 `SENTRY_DRAIN_PERCENT` 可修改阈值，填写 `SENTRY_BATTERY_KWH=1:60,2:75` 可按各车的可用容量同时显示估算 kWh。掉电可能包含其他停车用电。该数据从服务启用后按 MQTT 观察，连接中断和启用前的哨兵掉电不回填。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
+哨兵提醒默认每累计下降 2% 触发一次，同一停车期间回升后再次跌到已记录电量时不会重复计入。设置 「哨兵掉电」 可修改阈值，填写 「停车估算容量」为 `1:60,2:75` 可按各车的可用容量同时显示估算 kWh。掉电可能包含其他停车用电。该数据从服务启用后按 MQTT 观察，连接中断和启用前的哨兵掉电不回填。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
-哨兵关闭期间的停车掉电单独记录，默认观测至少 6 小时且累计下降至少 4% 后推送一次。同一次观测即使继续掉电，也只发一次提醒，已观测到的掉电继续计入总结。可通过 `STANDBY_MIN_HOURS` 和 `STANDBY_DRAIN_PERCENT` 调整阈值。驾驶、充电、哨兵开启或 MQTT 断线会结束当前观测。
+哨兵关闭期间的停车掉电单独记录，默认观测至少 6 小时且累计下降至少 4% 后推送一次。同一次观测即使继续掉电，也只发一次提醒，已观测到的掉电继续计入总结。可通过 「待机观测时间」 和 「待机掉电」 调整阈值。驾驶、充电、哨兵开启或 MQTT 断线会结束当前观测。
 
 哨兵提醒卡片突出显示累计掉电、起算电量和最新电量。可以用模拟数据向飞书群发一张演示卡片。
 
@@ -191,7 +193,7 @@ Compose 的 `usage-data` 卷保存停车掉电、免打扰摘要和飞书已确�
 
 在飞书开放平台选择使用长连接订阅「接收消息」事件 `im.message.receive_v1`。保存前先运行已配置的服务建立长连接，再发布应用的新版本。容器需要能主动连接飞书，长连接不需要发布端口。应用已发布后，在指定群 @应用机器人并发送以下任一命令。
 
-- `指令` 或 `查指令` 显示支持的查询指令和用法。可用 `FEISHU_COMMAND_HELP_ALIASES=帮助,菜单,help` 增加触发词。
+- `指令` 或 `查指令` 显示支持的查询指令和用法。可用 「指令别名」为 `帮助,菜单,help` 增加触发词。
 - `查车况` 查看电量、表显续航、门窗、上锁、哨兵、插枪、胎压、温度、里程和软件版本。门窗分项依赖车辆上报，左右标注按左舵车。
 - `查位置` 查看最近位置、已观测的停车时长和导航到车辆的入口。允许查询的群成员可看到车辆位置，请留意群成员范围。
 - `查胎压` 查看四轮胎压和车辆上报的警告。
@@ -220,7 +222,7 @@ GRANT SELECT ON TABLE public.geofences, public.addresses TO teslamate_report;
 
 ## 自托管管理页
 
-管理页和地图共用 `HEALTH_LISTEN`，无需另建服务。管理页默认关闭。设置 `ADMIN_PASSWORD` 后，从 `/admin/` 登录。管理密码授予当前服务范围内所有车辆的查看权和车辆事件重发权，由运维人员单独保管。后台会话有效期 8 小时，服务重启后重新登录。
+管理页和地图共用 `HEALTH_LISTEN`，无需另建服务。管理页默认关闭。设置 `ADMIN_PASSWORD` 后，从 `/admin/` 登录。管理密码授予当前服务范围内所有车辆的查看权、设置修改权、账本管理权和车辆事件重发权，由运维人员单独保管。后台会话有效期 8 小时，服务重启后重新登录。
 
 1. 用 `openssl rand -hex 24` 生成随机密码，写入服务器的 `.env`，不要提交。沿用已工作的地图端口，例如 `HEALTH_LISTEN=0.0.0.0:17893`。若 Nginx 在宿主机且已能访问 `127.0.0.1:17893/healthz`，直接复用原端口映射。否则，在 `compose.override.yaml` 对应服务下增加 `ports: ["127.0.0.1:17893:17893"]`。
 2. 在项目目录执行 `./update.sh`。只改配置时可运行 `docker compose up -d` 重建容器。
@@ -245,7 +247,7 @@ MQTT 连接、TeslaMate 只读数据库探测或报告投递持续失败时，�
 
 Compose 的容器健康检查探测 `/healthz`，可通过 Docker 容器状态做外部监控。`/readyz` 还检查受监控的依赖和报告投递状态。默认健康端口只监听容器的环回地址。若外部监控与服务共享 Docker 网络，可设置 `HEALTH_LISTEN=0.0.0.0:8090`，让监控请求容器的健康端口。容器退出时，由外部监控负责发送通知。
 
-## 可选配置
+## 部署环境变量
 
 | 变量 | 说明 |
 | --- | --- |
@@ -254,47 +256,23 @@ Compose 的容器健康检查探测 `/healthz`，可通过 Docker 容器状态�
 | `MQTT_CLIENT_ID` | MQTT 客户端 ID。留空时自动生成。 |
 | `MQTT_NAMESPACE` | 如果 TeslaMate 配置了 MQTT 命名空间，填入相同值。 |
 | `CAR_IDS` | 逗号分隔的 TeslaMate 车辆 ID，例如 `1,2`。留空时监听全部车辆。 |
-| `EVENTS` | 逗号分隔的事件配置值，例如 `drive_end,charge_end,charge_interrupted,low_battery`。留空时启用常规和安全提醒。地点提醒还需要 `GEOFENCE_NAMES`。 |
-| `LOW_BATTERY_PERCENT` | 低电量阈值，范围 `1` 到 `99`。 |
-| `NAVIGATION_LOW_BATTERY_PERCENT` | 导航预计到达电量阈值，默认 `10`，范围 `0` 到 `99`，设为 `0` 关闭。 |
-| `PARKING_ALERT_DELAY_MINUTES` | 停车安全提醒的等待时间，默认 `5` 分钟，范围 `1` 到 `120`。 |
-| `GEOFENCE_NAMES` | 逗号分隔的 TeslaMate 围栏名称，例如 `家,公司`。留空时关闭地点提醒。 |
-| `HOME_CHARGE_GEOFENCE_IDS` | 逗号分隔的家充围栏数字 ID。留空时按超充和其他统计。 |
-| `QUIET_HOURS`、`QUIET_HOURS_BY_CAR` | 全局免打扰时段和分车覆盖，例如 `23:00-07:00`、`1=22:00-08:00,2=off`。留空时关闭。 |
-| `QUIET_MODE` | 默认 `digest`，并入每日摘要。用 `mute` 直接静默常规通知。 |
 | `ADMIN_PASSWORD` | 管理页密码，至少 16 个字符。留空关闭。 |
 | `FEISHU_COMMAND_USER_IDS` | 可发起指令的用户 open_id，逗号分隔。留空仅检查群白名单和车辆范围。 |
-| `NOTIFICATION_TTL_HOURS` | 车辆事件自动重试期限，默认 24 小时，范围 1–720。 |
-| `TRIP_MAP_TTL_HOURS` | 新地图链接有效期，默认 168 小时，范围 1–720。 |
-| `PARKING_SUMMARY_MINUTES` | 停车总结最短时长，默认 60 分钟，0 关闭，最长 10080 分钟。 |
-| `CHARGE_NOTIFY_LEVELS` | 充电跨过指定电量时提醒，例如 `80,90,100`。留空关闭。 |
-| `CHARGE_UNPLUG_MINUTES` | 充电完成后仍插枪的提醒延时，默认 0 关闭，最长 1440 分钟。 |
-| `HOME_CHARGE_TARIFF` | 家充分时电价，按本地时间升序。留空关闭。 |
 | `FEISHU_COMMAND_CHAT_IDS` | 允许主动查询的群 ID，逗号分隔。留空时关闭群内查询。 |
-| `FEISHU_COMMAND_HELP_ALIASES` | 指令列表的额外触发词，英文逗号分隔，例如 `帮助,菜单,help`。默认可发送 `指令` 或 `查指令`。 |
 | `MQTT_POWER_UNIT` | 默认使用 TeslaMate 的 `kw`。如果数据源上报瓦特，设为 `w`。[TeslaMate MQTT 自动发现的功率单位](https://github.com/teslamate-org/teslamate/blob/main/elixir/lib/teslamate/mqtt/pubsub/home_assistant.ex) |
 | `AMAP_WEB_API_KEY` | 可选，高德 Web 服务 API Key，启用国内道路底图与缺失地点的逆地理编码。 |
 | `AMAP_JS_API_KEY` | 可选，高德 Web 端 JS API Key，启用网页的高德交互底图。 |
 | `AMAP_JS_SECURITY_CODE` | 与 `AMAP_JS_API_KEY` 配套的安全密钥，由服务端使用。 |
 | `TRIP_MAP_PUBLIC_URL` | 可选，飞书使用者可访问的交互地图服务基址，例如 `https://maps.example.com`。 |
 | `TRIP_MAP_TILE_MAX_ZOOM` | XYZ 瓦片原生缩放级别上限，默认 `19`。短行程可在原生底图上继续放大。 |
-| `TRIP_ENERGY_LOW_WH_KM`、`TRIP_ENERGY_HIGH_WH_KM` | 低、中、高能耗的基准分界值，默认分别为 `150`、`220` Wh/km。图例按行程峰值自动增加细分档位。 |
-| `TESLAMATE_DATABASE_URL` | TeslaMate PostgreSQL 只读连接串。配置后启用日报、周报、月报和年报。 |
+| `TESLAMATE_DATABASE_URL` | TeslaMate PostgreSQL 只读连接串。各周期报告和历史查询共用此连接。 |
 | `REPORT_TIMEZONE` | 用车报告和 Compose 容器应用日志的时区，默认 `Asia/Shanghai`。 |
-| `RANGE_ACHIEVEMENT_THRESHOLDS` | 续航达成率四个递增整数分界，默认 `70,80,90,100`。 |
-| `BATTERY_NEW_KWH` | 各车新车可用容量，例如 `1:60,2:75`。留空自动查询 TeslaMate，缺少新车基准时尝试比较早期记录。 |
-| `ELECTRICITY_PRICE_PER_KWH` | 每 kWh 电价，例如 `0.60`。填写后在行程结束与用车总结按净耗电估算行驶电费。 |
-| `FUEL_L_PER_100KM`、`FUEL_PRICE_PER_L` | 对比车辆的百公里油耗和每升油价。与电价一起配置才估算同里程油电费用差，请使用同一种货币。 |
-| `SENTRY_DRAIN_PERCENT` | 哨兵开启期间停车掉电的通知阈值，默认 2%。 |
-| `SENTRY_BATTERY_KWH` | 可选，按车辆 ID 配置可用电池容量，格式为 `1:60,2:75`。 |
-| `STANDBY_MIN_HOURS`、`STANDBY_DRAIN_PERCENT` | 哨兵关闭时的停车掉电告警阈值，默认至少 `6` 小时且下降 `4%`。 |
-| `HEALTH_ALERT_AFTER_MINUTES` | 持续故障告警的等待分钟数，默认 `5`，设为 `0` 关闭飞书告警。 |
 | `HEALTH_LISTEN` | Compose 的健康端点监听地址，默认 `127.0.0.1:8090`。独立运行时留空表示关闭 HTTP 端点。 |
 | `HEALTH_FEISHU_WEBHOOK_URL`、`HEALTH_FEISHU_WEBHOOK_SECRET` | 可选的故障告警机器人配置。留空时沿用主群 Webhook。 |
 
 直接运行时，先将配置写入进程环境，再用 Go 1.24 或更新版本运行 `go run .`。通过 `go run . --test-feishu` 可仅测试飞书通道。
 
-服务以 MQTT 初始读数和重连时收到的保留消息作为状态基线，以免启动或重连时重复提醒。MQTT 断线期间未采集到的事件无法补发。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
+服务以 MQTT 初始读数和重连时收到的保留消息作为状态基线，以免启动或重连时重复提醒。开启断线补发后，可从 PostgreSQL 恢复中断期间结束的行程和充电摘要。其余未采集事件无法还原。[TeslaMate MQTT 主题](https://docs.teslamate.org/docs/integrations/mqtt/)
 
 
 ### 车辆通知重试

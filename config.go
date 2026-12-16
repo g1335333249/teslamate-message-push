@@ -13,6 +13,9 @@ import (
 )
 
 type config struct {
+	hub   *settingsHub
+	prefs *preferences
+
 	tariff                      tariffSchedule
 	chargeLevels                map[int]bool
 	unplugDelay, parkingMinimum time.Duration
@@ -27,7 +30,6 @@ type config struct {
 	clientID          string
 	carTopic          string
 	carIDs            map[int]bool
-	events            map[string]bool
 	lowBatteryPct     int
 	rangeBands        rangeThresholds
 	newCapacity       map[int]float64
@@ -85,7 +87,8 @@ func httpsEndpoint(raw string) (*url.URL, error) {
 	return endpoint, nil
 }
 
-func loadConfig() (config, error) {
+func loadConfig() (config, error) { return configWith(nil) }
+func configWith(values map[string]string) (config, error) {
 	cfg := config{
 		broker:          strings.TrimSpace(os.Getenv("MQTT_BROKER")),
 		username:        os.Getenv("MQTT_USERNAME"),
@@ -111,7 +114,7 @@ func loadConfig() (config, error) {
 		return config{}, fmt.Errorf("REPORT_TIMEZONE must be a valid IANA time zone")
 	}
 	cfg.reportZone = location
-	if raw := strings.TrimSpace(os.Getenv("SENTRY_DRAIN_PERCENT")); raw != "" {
+	if raw := strings.TrimSpace(values["SENTRY_DRAIN_PERCENT"]); raw != "" {
 		value, err := strconv.Atoi(raw)
 		if err != nil || value < 1 || value > 100 {
 			return config{}, fmt.Errorf("SENTRY_DRAIN_PERCENT must be an integer from 1 to 100")
@@ -119,7 +122,7 @@ func loadConfig() (config, error) {
 		cfg.sentryThreshold = value
 	}
 	for name, dest := range map[string]*map[int]float64{"SENTRY_BATTERY_KWH": &cfg.sentryCapacity, "BATTERY_NEW_KWH": &cfg.newCapacity} {
-		if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+		if raw := strings.TrimSpace(values[name]); raw != "" {
 			*dest = make(map[int]float64)
 			for entry := range strings.SplitSeq(raw, ",") {
 				idRaw, capacityRaw, _ := strings.Cut(entry, ":")
@@ -133,7 +136,7 @@ func loadConfig() (config, error) {
 		}
 	}
 	for name, dest := range map[string]*float64{"ELECTRICITY_PRICE_PER_KWH": &cfg.prices.electric, "FUEL_L_PER_100KM": &cfg.prices.liters, "FUEL_PRICE_PER_L": &cfg.prices.fuel} {
-		if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+		if raw := strings.TrimSpace(values[name]); raw != "" {
 			value, err := strconv.ParseFloat(raw, 64)
 			if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
 				return config{}, fmt.Errorf("%s must be a nonnegative number", name)
@@ -142,7 +145,7 @@ func loadConfig() (config, error) {
 		}
 	}
 
-	style, err := loadMapStyle()
+	style, err := loadMapStyle(values)
 	if err != nil {
 		return config{}, err
 	}
@@ -172,47 +175,37 @@ func loadConfig() (config, error) {
 		}
 		cfg.carTopic = "teslamate/" + ns + "/cars/"
 	}
-	if raw := strings.TrimSpace(os.Getenv("LOW_BATTERY_PERCENT")); raw != "" {
+	if raw := strings.TrimSpace(values["LOW_BATTERY_PERCENT"]); raw != "" {
 		percent, err := strconv.Atoi(raw)
 		if err != nil || percent < 1 || percent > 99 {
 			return config{}, fmt.Errorf("LOW_BATTERY_PERCENT must be an integer from 1 to 99")
 		}
 		cfg.lowBatteryPct = percent
 	}
-	cfg.arrivalBatteryPct, err = integerEnv("NAVIGATION_LOW_BATTERY_PERCENT", 10, 0, 99)
+	cfg.arrivalBatteryPct, err = integerValue(values["NAVIGATION_LOW_BATTERY_PERCENT"], "NAVIGATION_LOW_BATTERY_PERCENT", 10, 0, 99)
 	if err != nil {
 		return config{}, err
 	}
-	cfg.rangeBands, err = parseRangeThresholds(os.Getenv("RANGE_ACHIEVEMENT_THRESHOLDS"))
+	cfg.rangeBands, err = parseRangeThresholds(values["RANGE_ACHIEVEMENT_THRESHOLDS"])
 	if err != nil {
 		return config{}, err
 	}
-	cfg.carIDs, err = idListEnv("CAR_IDS")
+	cfg.carIDs, err = idList(os.Getenv("CAR_IDS"), "CAR_IDS")
 	if err != nil {
 		return config{}, err
 	}
-	cfg.homeChargingIDs, err = idListEnv("HOME_CHARGE_GEOFENCE_IDS")
+	cfg.homeChargingIDs, err = idList(values["HOME_CHARGE_GEOFENCE_IDS"], "HOME_CHARGE_GEOFENCE_IDS")
 	if err != nil {
 		return config{}, err
 	}
-	if raw := strings.TrimSpace(os.Getenv("EVENTS")); raw != "" {
-		cfg.events = make(map[string]bool)
-		for value := range strings.SplitSeq(raw, ",") {
-			kind := strings.TrimSpace(value)
-			if _, ok := eventTitles[kind]; !ok {
-				return config{}, fmt.Errorf("unknown event in EVENTS: %q", kind)
-			}
-			cfg.events[kind] = true
-		}
-	}
-	if raw := strings.TrimSpace(os.Getenv("PARKING_ALERT_DELAY_MINUTES")); raw != "" {
+	if raw := strings.TrimSpace(values["PARKING_ALERT_DELAY_MINUTES"]); raw != "" {
 		minutes, err := strconv.Atoi(raw)
 		if err != nil || minutes < 1 || minutes > 120 {
 			return config{}, fmt.Errorf("PARKING_ALERT_DELAY_MINUTES must be an integer from 1 to 120")
 		}
 		cfg.parkingDelay = time.Duration(minutes) * time.Minute
 	}
-	if raw := strings.TrimSpace(os.Getenv("GEOFENCE_NAMES")); raw != "" {
+	if raw := strings.TrimSpace(values["GEOFENCE_NAMES"]); raw != "" {
 		cfg.geofences = make(map[string]bool)
 		for name := range strings.SplitSeq(raw, ",") {
 			name = strings.TrimSpace(name)
@@ -222,20 +215,20 @@ func loadConfig() (config, error) {
 			cfg.geofences[name] = true
 		}
 	}
-	cfg.quiet, err = loadQuietPolicy()
+	cfg.quiet, err = loadQuietPolicy(values)
 	if err != nil {
 		return config{}, err
 	}
-	cfg.standbyThreshold, err = integerEnv("STANDBY_DRAIN_PERCENT", 4, 1, 100)
+	cfg.standbyThreshold, err = integerValue(values["STANDBY_DRAIN_PERCENT"], "STANDBY_DRAIN_PERCENT", 4, 1, 100)
 	if err != nil {
 		return config{}, err
 	}
-	hours, err := integerEnv("STANDBY_MIN_HOURS", 6, 1, 168)
+	hours, err := integerValue(values["STANDBY_MIN_HOURS"], "STANDBY_MIN_HOURS", 6, 1, 168)
 	if err != nil {
 		return config{}, err
 	}
 	cfg.standbyMinAge = time.Duration(hours) * time.Hour
-	minutes, err := integerEnv("HEALTH_ALERT_AFTER_MINUTES", 5, 0, 120)
+	minutes, err := integerValue(values["HEALTH_ALERT_AFTER_MINUTES"], "HEALTH_ALERT_AFTER_MINUTES", 5, 0, 120)
 	if err != nil {
 		return config{}, err
 	}
@@ -284,7 +277,7 @@ func loadConfig() (config, error) {
 			cfg.commandChats[id] = true
 		}
 	}
-	for entry := range strings.SplitSeq(os.Getenv("FEISHU_COMMAND_HELP_ALIASES"), ",") {
+	for entry := range strings.SplitSeq(values["FEISHU_COMMAND_HELP_ALIASES"], ",") {
 		raw := strings.TrimSpace(entry)
 		if raw == "" {
 			continue
@@ -308,23 +301,23 @@ func loadConfig() (config, error) {
 			cfg.commandUsers[id] = true
 		}
 	}
-	hours, err = integerEnv("TRIP_MAP_TTL_HOURS", 168, 1, 720)
+	hours, err = integerValue(values["TRIP_MAP_TTL_HOURS"], "TRIP_MAP_TTL_HOURS", 168, 1, 720)
 	if err != nil {
 		return config{}, err
 	}
 	if cfg.mapStyle.pages != nil {
 		cfg.mapStyle.pages.ttl = time.Duration(hours) * time.Hour
 	}
-	hours, err = integerEnv("NOTIFICATION_TTL_HOURS", 24, 1, 720)
+	hours, err = integerValue(values["NOTIFICATION_TTL_HOURS"], "NOTIFICATION_TTL_HOURS", 24, 1, 720)
 	if err != nil {
 		return config{}, err
 	}
 	cfg.retryTTL = time.Duration(hours) * time.Hour
-	cfg.tariff, err = parseTariff(os.Getenv("HOME_CHARGE_TARIFF"))
+	cfg.tariff, err = parseTariff(values["HOME_CHARGE_TARIFF"])
 	if err != nil {
 		return config{}, err
 	}
-	cfg.chargeLevels, err = idListEnv("CHARGE_NOTIFY_LEVELS")
+	cfg.chargeLevels, err = idList(values["CHARGE_NOTIFY_LEVELS"], "CHARGE_NOTIFY_LEVELS")
 	if err != nil {
 		return config{}, err
 	}
@@ -333,12 +326,12 @@ func loadConfig() (config, error) {
 			return config{}, fmt.Errorf("CHARGE_NOTIFY_LEVELS must be 1..100")
 		}
 	}
-	minutes, err = integerEnv("CHARGE_UNPLUG_MINUTES", 0, 0, 1440)
+	minutes, err = integerValue(values["CHARGE_UNPLUG_MINUTES"], "CHARGE_UNPLUG_MINUTES", 0, 0, 1440)
 	if err != nil {
 		return config{}, err
 	}
 	cfg.unplugDelay = time.Duration(minutes) * time.Minute
-	minutes, err = integerEnv("PARKING_SUMMARY_MINUTES", 60, 0, 10080)
+	minutes, err = integerValue(values["PARKING_SUMMARY_MINUTES"], "PARKING_SUMMARY_MINUTES", 60, 0, 10080)
 	if err != nil {
 		return config{}, err
 	}
@@ -346,8 +339,8 @@ func loadConfig() (config, error) {
 	return cfg, nil
 }
 
-func idListEnv(key string) (map[int]bool, error) {
-	raw := strings.TrimSpace(os.Getenv(key))
+func idList(input, key string) (map[int]bool, error) {
+	raw := strings.TrimSpace(input)
 	if raw == "" {
 		return nil, nil
 	}
@@ -362,8 +355,8 @@ func idListEnv(key string) (map[int]bool, error) {
 	return ids, nil
 }
 
-func integerEnv(key string, fallback, minimum, maximum int) (int, error) {
-	raw := strings.TrimSpace(os.Getenv(key))
+func integerValue(input, key string, fallback, minimum, maximum int) (int, error) {
+	raw := strings.TrimSpace(input)
 	if raw == "" {
 		return fallback, nil
 	}
@@ -375,10 +368,13 @@ func integerEnv(key string, fallback, minimum, maximum int) (int, error) {
 }
 
 func (cfg config) eventEnabled(kind string) bool {
-	return len(cfg.events) == 0 || cfg.events[kind]
+	if cfg.prefs != nil {
+		return cfg.prefs.Flags[kind]
+	}
+	return true
 }
 
-func loadMapStyle() (mapStyle, error) {
+func loadMapStyle(values map[string]string) (mapStyle, error) {
 	style := mapStyle{
 		tileURL:     strings.TrimSpace(os.Getenv("TRIP_MAP_TILE_URL")),
 		attribution: strings.TrimSpace(os.Getenv("TRIP_MAP_ATTRIBUTION")),
@@ -387,7 +383,7 @@ func loadMapStyle() (mapStyle, error) {
 	if key := strings.TrimSpace(os.Getenv("AMAP_WEB_API_KEY")); key != "" {
 		style.amap = &amapClient{baseURL: amapBaseURL, key: key}
 	}
-	tileMaxZoom, err := integerEnv("TRIP_MAP_TILE_MAX_ZOOM", 19, 1, 22)
+	tileMaxZoom, err := integerValue(os.Getenv("TRIP_MAP_TILE_MAX_ZOOM"), "TRIP_MAP_TILE_MAX_ZOOM", 19, 1, 22)
 	if err != nil {
 		return mapStyle{}, err
 	}
@@ -407,7 +403,7 @@ func loadMapStyle() (mapStyle, error) {
 		name  string
 		value *float64
 	}{{"TRIP_ENERGY_LOW_WH_KM", &style.lowWhKM}, {"TRIP_ENERGY_HIGH_WH_KM", &style.highWhKM}} {
-		if raw := strings.TrimSpace(os.Getenv(threshold.name)); raw != "" {
+		if raw := strings.TrimSpace(values[threshold.name]); raw != "" {
 			value, err := strconv.ParseFloat(raw, 64)
 			if err != nil || math.IsInf(value, 0) || math.IsNaN(value) || value <= 0 {
 				return mapStyle{}, fmt.Errorf("%s must be a finite positive number", threshold.name)

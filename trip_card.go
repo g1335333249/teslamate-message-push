@@ -18,6 +18,10 @@ func (f feishu) sendTrip(ctx context.Context, item event, style mapStyle, requir
 
 func (f feishu) tripCard(ctx context.Context, item event, style mapStyle, requireImage bool) (feishuCard, error) {
 	card := newTeslaMateCard(eventTitles[item.kind], "blue")
+	if style.private {
+		f.images = nil
+		item.navigation = nil
+	}
 	details := item.vehicleName()
 	m := item.tripMetrics
 	if item.kind == driveEnd && item.battery != nil && (m == nil || m.start.battery == nil || m.end.battery == nil) {
@@ -96,6 +100,8 @@ func (f feishu) tripCard(ctx context.Context, item event, style mapStyle, requir
 	switch {
 	case route.first == nil:
 		note = "暂未收到车辆定位"
+	case style.private:
+		note = "隐私保护中，已隐藏静态地图和精确地点"
 	case f.images == nil:
 		note = "地图图片需要配置飞书应用的图片上传权限"
 	default:
@@ -175,6 +181,9 @@ func routeMapButtons(route *tripMap, legs []energyLeg, levels []energyLevel, nam
 	var buttons []cardElement
 	if link, ok := style.pages.button(route, legs, levels, names, style); ok {
 		buttons = append(buttons, link)
+	}
+	if style.private {
+		return buttons
 	}
 	first, last := route.first, route.last
 	if first == last {

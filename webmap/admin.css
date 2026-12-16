@@ -52,3 +52,37 @@ header,nav{gap:6px}header #status{order:3;width:100%}
 .chart,article,.record{padding:13px}article h2{margin:-13px -13px 0;padding:12px}
 .record{grid-template-columns:2fr 1fr;gap:6px}.row{gap:6px}button,input,select{padding:7px}
 }
+.settingsMenu,.saveBar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+.saveBar{position:sticky;bottom:0;background:#fff;justify-content:space-between;border:1px solid #dfe6ed;padding:12px;border-radius:14px;z-index:5}
+.settingsGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:10px}
+.toggle,.entry{border-radius:14px;background:#fff;border:1px solid #dfe6ed;padding:14px 16px;display:flex;gap:10px;align-items:center;justify-content:space-between;cursor:pointer}
+.entry{flex-direction:column;align-items:stretch;font-size:14px}
+.entry input,.entry textarea{min-width:0;padding:9px;width:100%;border:1px solid #c9d4e2;border-radius:8px;color:inherit;font:inherit;cursor:text}
+.toggle span small{display:block;font-size:11px;font-weight:400;line-height:1.3;margin-top:3px}
+.toggle input{appearance:none;flex:none;height:26px;width:46px;border-radius:25px;padding:3px;background:#a6b5c6;border:0;margin:0}
+.toggle input:checked{background:#06856f}
+.toggle input:before{content:'';display:block;background:#fff;width:20px;height:20px;border-radius:50%;transition:transform .14s}
+.toggle input:checked:before{transform:translateX(20px)}
+
+.chart canvas{width:100%;display:block;margin:16px 0}
+.sheet{overflow-x:auto;margin:16px 0;max-width:100%}
+.sheet table{border-collapse:collapse;width:100%;margin-top:10px;background:white;border-radius:12px;overflow:hidden}
+.sheet th,.sheet td{text-align:left;padding:10px 14px;border-bottom:1px solid #8199ae35;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sheet th{font-weight:600;font-size:13px;background:#859fb512}
+.summaryGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin:14px 0}
+.summaryGrid strong{display:block;font-size:clamp(18px,2vw,24px);font-variant-numeric:tabular-nums}
+.lines{white-space:pre-line;margin-top:12px}
+.calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;text-align:center}
+.calendar button{padding:10px 0;border:0}
+.calendar small{display:block}
+.calendar .used{background:#06856f1c;color:var(--accent);font-weight:650}
+.atlas{height:clamp(345px,62vh,650px);border-radius:15px;isolation:isolate}
+body{min-height:100vh;display:flow-root}
+.dark{color-scheme:dark;color:#e1ecf7;background:#0e1928;--accent:#54d7bf}
+.dark :is(header,nav,.sheet table,.saveBar,.toggle,.entry,form,article,.chart,.record,.columns>div,button:not(.primary,.used),a:not(.leaflet-control-zoom-in,.leaflet-control-zoom-out),select,input:not([type=checkbox]),textarea){background:#1c2b3c;color:inherit;border-color:#354559}
+.dark :is(small,.note){color:#a6bcd3}
+.dark .primary{background:#007966}
+.dark button:hover{filter:brightness(1.25)}
+.dark nav button.active{color:var(--accent);border-color:var(--accent)}
+.dark .atlas{color:#23384d}
+@media(max-width:640px){.calendar{gap:3px}.calendar button,.calendar small{font-size:11px;overflow-wrap:anywhere}.summaryGrid{grid-template-columns:1fr 1fr;gap:7px}.sheet td,.sheet th{padding:8px}.saveBar{font-size:13px}}

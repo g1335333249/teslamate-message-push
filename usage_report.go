@@ -86,9 +86,10 @@ const reportGrace = 3 * time.Second
 
 func runUsageReports(ctx context.Context, cfg config, store *usageStore, db *sql.DB, destination feishu, activated time.Time, health *healthMonitor) {
 	for ctx.Err() == nil {
+		cfg := cfg.current()
 		now := time.Now().Add(-reportGrace).In(cfg.reportZone)
 		for _, kind := range reportKinds {
-			if db == nil && kind != daily {
+			if !cfg.on(string(kind)) || db == nil && (kind != daily || !cfg.quiet.digestEnabled()) {
 				continue
 			}
 			window := latestReport(kind, now)
@@ -144,6 +145,7 @@ func sendUsageReport(ctx context.Context, cfg config, store *usageStore, db *sql
 		return err
 	}
 	appendQuietDigest(&card, quiet, rows)
+	appendPoster(ctx, &card, destination.images, db, cfg, w, rows)
 	if err := destination.sendCard(ctx, card); err != nil {
 		return err
 	}
@@ -243,7 +245,7 @@ func buildUsageReport(ctx context.Context, cfg config, store *usageStore, db *sq
 		sampleTimeout = 45 * time.Second
 	}
 	sampleCtx, stopSamples := context.WithTimeout(ctx, sampleTimeout)
-	samples, sampleErr := readSamples(sampleCtx, db, w, cfg.carIDs, true, w.kind != daily)
+	samples, sampleErr := readSamples(sampleCtx, db, w, cfg.carIDs, true, w.kind != daily && !cfg.on("privacy"))
 	stopSamples()
 	if sampleErr != nil {
 		log.Printf("report drive details: %v", sampleErr)
@@ -253,6 +255,11 @@ func buildUsageReport(ctx context.Context, cfg config, store *usageStore, db *sq
 			rows[i].insights = driveInsights(samples[row.id], w, row, cfg.rangeBands)
 		} else if row.drives > 0 {
 			rows[i].insights = []cardElement{cardNote("本期轨迹分析暂不可用。")}
+		}
+		if cfg.on("flows") {
+			if text := appendFlow(cfg, row); text != "" {
+				rows[i].insights = append(rows[i].insights, cardNote(text))
+			}
 		}
 		if text := cfg.prices.estimate(row); text != "" {
 			rows[i].insights = append(rows[i].insights, cardNote(text))

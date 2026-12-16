@@ -39,6 +39,7 @@ var (
 )
 
 type mapStyle struct {
+	private              bool
 	tileURL, attribution string
 	lowWhKM, highWhKM    float64
 	tileMaxZoom          int

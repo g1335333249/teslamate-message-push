@@ -103,7 +103,9 @@ func appendDayDrives(ctx context.Context, card *feishuCard, db *sql.DB, cfg conf
 		card.Elements = append(card.Elements, cardNote(note))
 	}
 	batch := list[(page-1)*size : min(page*size, len(list))]
-	loadDrivePlaceNames(ctx, db, batch)
+	if !cfg.on("privacy") {
+		loadDrivePlaceNames(ctx, db, batch)
+	}
 	if cfg.mapStyle.pages != nil {
 		if err = loadDriveTraces(ctx, db, batch); err != nil {
 			card.Elements = append(card.Elements, cardNote("轨迹暂不可用，仅展示行程记录。"))
@@ -154,10 +156,15 @@ func appendAnalysis(ctx context.Context, card *feishuCard, name string, db *sql.
 		if err != nil {
 			return err
 		}
+		var samples map[int][]driveSample
+		if cfg.on("forecast") {
+			samples, _ = readSamples(ctx, db, w, cfg.carIDs, false, false)
+		}
 		cars, connected := snapshots()
 		for _, row := range rows {
 			b := batteries[row.id]
 			var level *int
+			var temp *float64
 			if b.usable.Valid {
 				level = &b.usable.V
 			} else if b.last.Valid {
@@ -167,6 +174,7 @@ func appendAnalysis(ctx context.Context, card *feishuCard, name string, db *sql.
 			for _, v := range cars {
 				if v.id == row.id && v.battery != nil && connected && !v.offline {
 					level = v.battery
+					temp = v.telemetry.outside
 					source = "最近上报电量"
 				}
 			}
@@ -178,11 +186,14 @@ func appendAnalysis(ctx context.Context, card *feishuCard, name string, db *sql.
 				detail = fmt.Sprintf("%s %d%% · 近 30 天 %.0f Wh/km", source, *level, 1000*per)
 			}
 			card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(displayCar(row.id, row.name))}, metricText("按历史能耗预测", value, detail))
+			if cfg.on("forecast") {
+				card.Elements = append(card.Elements, cardNote(forecastText(samples[row.id], b, level, temp)))
+			}
 		}
 		card.Elements = append(card.Elements, cardNote("按行驶净耗电折算至 0%，未扣除停车用电和安全余量。"))
 		return nil
 	}
-	data, err := readSamples(ctx, db, w, cfg.carIDs, name == "查排行榜", true)
+	data, err := readSamples(ctx, db, w, cfg.carIDs, name == "查排行榜", !cfg.on("privacy"))
 	if err != nil {
 		return err
 	}
@@ -227,6 +238,9 @@ func appendAnalysis(ctx context.Context, card *feishuCard, name string, db *sql.
 			lines = append(lines, "暂无有效行程")
 		}
 		card.Elements = append(card.Elements, cardNote(strings.Join(lines, "\n")))
+		if cfg.on("privacy") {
+			continue
+		}
 		if err = appendChargeLocations(ctx, db, card, row.id, w); err != nil {
 			return err
 		}

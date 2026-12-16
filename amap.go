@@ -95,6 +95,13 @@ func (a *amapClient) get(ctx context.Context, path string, params url.Values) ([
 	for attempt := 1; ; attempt++ {
 		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 		body, retry, err := fetchAmap(req.WithContext(attemptCtx))
+		if collecting("apiStats") {
+			stats.requests.Add(1)
+			var result struct{ Status string }
+			if err != nil || json.Unmarshal(body, &result) == nil && result.Status == "0" {
+				stats.failed.Add(1)
+			}
+		}
 		cancel()
 		if err == nil || !retry {
 			return body, err

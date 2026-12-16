@@ -23,6 +23,7 @@ type healthFault struct {
 }
 
 type healthMonitor struct {
+	hub   *settingsHub
 	mu    sync.Mutex
 	delay time.Duration
 	items map[string]healthFault
@@ -114,7 +115,13 @@ SELECT (SELECT id FROM cars LIMIT 1), (SELECT preferred_range FROM settings LIMI
 				log.Printf("TeslaMate database health query failed: %v", err)
 			}
 		}
-		if m.delay > 0 {
+		m.mu.Lock()
+		if m.hub != nil {
+			m.delay = m.hub.latest.Load().healthDelay
+		}
+		delay := m.delay
+		m.mu.Unlock()
+		if delay > 0 {
 			now := time.Now()
 			down, recovered := m.pending(now)
 			for _, batch := range []map[string]healthFault{down, recovered} {

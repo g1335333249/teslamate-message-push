@@ -126,12 +126,15 @@ func (w *drainWatches) observeParking(c *vehicle, field string, retained bool, c
 	p := &w.session
 	if c.state == "driving" || c.state == "charging" {
 		old := *p
+		if field == "state" && !retained {
+			saveParking(cfg, c.id, old, c.battery, now)
+		}
 		*p = parkingSession{}
 		if !retained && field == "state" && c.state == "driving" && !old.Start.IsZero() && cfg.parkingMinimum > 0 && now.Sub(old.Start) >= cfg.parkingMinimum {
 			card := newTeslaMateCard(eventTitles[parkingSummary], "turquoise")
 			card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(displayCar(c.id, c.name))})
 			old.append(&card, c.snapshot(nil), cfg, now)
-			return &event{kind: parkingSummary, carID: c.id, carName: c.name, custom: &card}
+			return &event{kind: parkingSummary, locationHidden: cfg.on("privacy"), carID: c.id, carName: c.name, custom: &card}
 		}
 		return nil
 	}
@@ -175,6 +178,9 @@ func (p parkingSession) append(card *feishuCard, c vehicleSnapshot, cfg config, 
 	place := p.Place
 	if place == "" {
 		place = c.fence
+	}
+	if cfg.on("privacy") {
+		place = ""
 	}
 	card.Elements = append(card.Elements, cardNote(place+"　"+cardPeriod(p.Start, now, cfg.reportZone)))
 	value, detail := batteryChange(p.Battery, c.battery)

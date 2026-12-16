@@ -193,7 +193,9 @@ func appendRecentDrives(ctx context.Context, card *feishuCard, db *sql.DB, selec
 	if err := loadDriveTraces(queryCtx, db, drives); err != nil {
 		log.Printf("read history route points: %v", err)
 	}
-	loadDrivePlaceNames(queryCtx, db, drives)
+	if !style.private {
+		loadDrivePlaceNames(queryCtx, db, drives)
+	}
 	cancel()
 
 	zoneName := zone.String()
@@ -301,7 +303,7 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 		last = nil
 	}
 	var placeNames <-chan [2]string
-	if d.origin != "" || d.destination != "" || first != nil {
+	if !style.private && (d.origin != "" || d.destination != "" || first != nil) {
 		placeNames = startTripPlaceLookup(ctx, style.amap, first, last, d.origin, d.destination)
 	}
 	legs, _, levels := d.route.energyLegs(style.lowWhKM, style.highWhKM)
@@ -309,6 +311,8 @@ func historicalRouteElements(ctx context.Context, d historicalDrive, style mapSt
 	switch {
 	case first == nil:
 		elements = append(elements, cardNote("暂无可用的历史 GPS 轨迹。"))
+	case style.private:
+		elements = append(elements, cardNote("隐私保护中，已隐藏静态图片。"))
 	case app == nil:
 		elements = append(elements, cardNote("已记录起终点位置。飞书地图图片需要应用的图片上传权限。"))
 	default:
