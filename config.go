@@ -12,6 +12,8 @@ import (
 	"unicode"
 )
 
+const minAdminPasswordLength = 10
+
 type config struct {
 	hub   *settingsHub
 	prefs *preferences
@@ -236,8 +238,8 @@ func configWith(values map[string]string) (config, error) {
 	cfg.healthListen = strings.TrimSpace(os.Getenv("HEALTH_LISTEN"))
 	cfg.adminPassword = strings.TrimSpace(os.Getenv("ADMIN_PASSWORD"))
 	if cfg.adminPassword != "" {
-		if len([]rune(cfg.adminPassword)) < 16 {
-			return cfg, fmt.Errorf("ADMIN_PASSWORD must be at least 16 characters")
+		if len([]rune(cfg.adminPassword)) < minAdminPasswordLength {
+			return cfg, fmt.Errorf("ADMIN_PASSWORD must be at least %d characters", minAdminPasswordLength)
 		}
 		if cfg.healthListen == "" {
 			cfg.healthListen = "127.0.0.1:8090"

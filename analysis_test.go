@@ -136,9 +136,21 @@ func TestDateCommandsAndSenderFilter(t *testing.T) {
 	if _, ok := parseBotCommand(&p, cfg); ok {
 		t.Fatal("accepted unlisted sender")
 	}
-	t.Setenv("ADMIN_PASSWORD", "short")
-	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "ADMIN_PASSWORD") {
-		t.Fatal(err)
+}
+
+func TestAdminPasswordLength(t *testing.T) {
+	for _, password := range []string{"123456789", "密码1234567"} {
+		t.Setenv("ADMIN_PASSWORD", password)
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "ADMIN_PASSWORD must be at least 10 characters") {
+			t.Fatalf("expected a length error for 9 characters, got %v", err)
+		}
+	}
+	for _, password := range []string{"", "1234567890", "密码12345678", "1234567890abcdef"} {
+		t.Setenv("ADMIN_PASSWORD", password)
+		cfg, err := loadConfig()
+		if err != nil || cfg.adminPassword != password {
+			t.Fatalf("unexpected result for %d characters: %v", len([]rune(password)), err)
+		}
 	}
 }
 

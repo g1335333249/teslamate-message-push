@@ -256,7 +256,7 @@ Compose 的容器健康检查探测 `/healthz`，可通过 Docker 容器状态�
 | `MQTT_CLIENT_ID` | MQTT 客户端 ID。留空时自动生成。 |
 | `MQTT_NAMESPACE` | 如果 TeslaMate 配置了 MQTT 命名空间，填入相同值。 |
 | `CAR_IDS` | 逗号分隔的 TeslaMate 车辆 ID，例如 `1,2`。留空时监听全部车辆。 |
-| `ADMIN_PASSWORD` | 管理页密码，至少 16 个字符。留空关闭。 |
+| `ADMIN_PASSWORD` | 管理页密码，至少 10 个字符。留空关闭。 |
 | `FEISHU_COMMAND_USER_IDS` | 可发起指令的用户 open_id，逗号分隔。留空仅检查群白名单和车辆范围。 |
 | `FEISHU_COMMAND_CHAT_IDS` | 允许主动查询的群 ID，逗号分隔。留空时关闭群内查询。 |
 | `MQTT_POWER_UNIT` | 默认使用 TeslaMate 的 `kw`。如果数据源上报瓦特，设为 `w`。[TeslaMate MQTT 自动发现的功率单位](https://github.com/teslamate-org/teslamate/blob/main/elixir/lib/teslamate/mqtt/pubsub/home_assistant.ex) |
