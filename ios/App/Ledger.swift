@@ -57,7 +57,7 @@ struct Ledger: View {
         }
         .confirmationDialog("删除这条本地记录？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
             Button("删除", role: .destructive) {
-                Task { await save(Expense(ID: item.ID, Day: garage.period.to, Category: "删除")) }
+                Task { await save(Expense(recordID: item.recordID, Day: garage.period.to, Category: "删除")) }
             }
         }
     }
@@ -98,7 +98,7 @@ struct Ledger: View {
         }
         if let expenses = data.Expenses, !expenses.isEmpty {
             Section("本地费用") {
-                ForEach(expenses.sorted { $0.Day > $1.Day }, id: \.ID) { item in
+                ForEach(expenses.sorted { $0.Day > $1.Day }) { item in
                     VStack(alignment: .leading, spacing: 4) {
                         LabeledContent(item.Category, value: "¥\(digits(item.Amount, 2))")
                         Text("\(item.Day)  \(item.Note)").foregroundStyle(.secondary).font(.caption)
@@ -131,7 +131,7 @@ struct Ledger: View {
                 if garage.enabled("ledger") {
                     if bill.Manual {
                         Button("撤销补录", role: .destructive) {
-                            deleting = Expense(ID: "charge-\(bill.ID)", Day: garage.period.to, Category: "删除")
+                            deleting = Expense(recordID: "charge-\(bill.ID)", Day: garage.period.to, Category: "删除")
                         }
                     } else if bill.Cost == nil {
                         Button("补录电费") {
@@ -157,7 +157,7 @@ struct Ledger: View {
                     Spacer()
                     Button {
                         Task {
-                            await save(Expense(ID: station.Key, Day: garage.period.to, Category: station.Star ? "取消收藏" : "收藏"))
+                            await save(Expense(recordID: station.Key, Day: garage.period.to, Category: station.Star ? "取消收藏" : "收藏"))
                         }
                     } label: { Image(systemName: station.Star ? "star.fill" : "star").foregroundStyle(.orange) }
                         .buttonStyle(.borderless).accessibilityLabel(station.Star ? "取消收藏" : "收藏")
@@ -202,8 +202,6 @@ struct Ledger: View {
         editing = nil
     }
 }
-
-extension Expense: Identifiable { var id: String { ID + Category + String(Session) } }
 
 struct ExpenseEditor: View {
     @State var entry: Expense

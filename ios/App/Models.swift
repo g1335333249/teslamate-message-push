@@ -67,8 +67,14 @@ struct Dashboard: Decodable {
     let temperature, speed: String?
 }
 
-struct Expense: Codable {
-    var ID = ""
+struct Expense: Codable, Identifiable {
+    enum CodingKeys: String, CodingKey {
+        case recordID = "ID"
+        case Day, Category, Note, Session, Amount
+    }
+
+    var id: String { recordID + Category + String(Session) }
+    var recordID = ""
     var Day: String
     var Category: String
     var Note = ""

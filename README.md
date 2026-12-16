@@ -220,6 +220,10 @@ Compose 的 `usage-data` 卷保存停车掉电、免打扰摘要和飞书已确�
 GRANT SELECT ON TABLE public.geofences, public.addresses TO teslamate_report;
 ```
 
+## iPhone 和 iPad 客户端
+
+[行迹 · iOS 客户端](ios/README.md)使用 SwiftUI 展示车辆、行程、能耗、费用和后台设置。支持钥匙串自动登录、设备身份验证和交互地图。已有 HTTPS 管理后台即可连接，手机无需连接数据库。通过 [GitHub Actions](https://github.com/g1335333249/teslamate-message-push/actions/workflows/ios.yml) 构建真机 IPA，默认未签名，可手动配置 Ad Hoc 签名。
+
 ## 自托管管理页
 
 管理页和地图共用 `HEALTH_LISTEN`，无需另建服务。管理页默认关闭。设置 `ADMIN_PASSWORD` 后，从 `/admin/` 登录。管理密码授予当前服务范围内所有车辆的查看权、设置修改权、账本管理权和车辆事件重发权，由运维人员单独保管。后台会话有效期 8 小时，服务重启后重新登录。
