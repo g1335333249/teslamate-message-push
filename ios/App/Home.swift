@@ -1,0 +1,188 @@
+import SwiftUI
+import Charts
+
+struct MainTabs: View {
+    @EnvironmentObject var garage: Garage
+    @State private var tab = 0
+    var body: some View {
+        TabView(selection: $tab) {
+            NavigationStack { Home() }
+                .tabItem { Label("车库", systemImage: "car.side.fill") }.tag(0)
+            NavigationStack { Insights() }
+                .tabItem { Label("数据", systemImage: "chart.xyaxis.line") }.tag(1)
+            NavigationStack { Ledger() }
+                .tabItem { Label("账本", systemImage: "wallet.pass.fill") }.tag(2)
+            NavigationStack { Management() }
+                .tabItem { Label("管理", systemImage: "slider.horizontal.3") }.tag(3)
+        }
+        .onAppear {
+            #if DEBUG
+            if garage.demo, let i = CommandLine.arguments.firstIndex(of: "-showcase") { tab = Int(CommandLine.arguments[i+1]) ?? 0 }
+            #endif
+        }
+    }
+}
+
+struct Home: View {
+    @EnvironmentObject var garage: Garage
+    private var online: Bool { garage.overview?.connected == true && garage.notice == nil }
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("行迹").font(.largeTitle.bold())
+                        Text("TESLAMATE").tracking(2.5).font(.caption2.bold()).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    CarPicker()
+                }
+                if let message = garage.notice {
+                    Label(message, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
+                }
+                if let car = garage.car {
+                    DashboardHero(car: car, connected: online)
+                    HStack(spacing: 6) {
+                        Shortcut(name: "行程", icon: "point.topleft.down.to.point.bottomright.curvepath", command: "最近行程")
+                        Shortcut(name: "定位", icon: "location.fill", command: "查位置")
+                        Shortcut(name: "胎压", icon: "gauge.with.dots.needle.33percent", command: "查胎压")
+                        Shortcut(name: "充电", icon: "bolt.fill", command: "查充电")
+                    }.padding(.vertical, 3)
+                    Panel {
+                        HStack {
+                            Metric(label: "累计里程", value: digits(car.km, 0), unit: "km")
+                            Metric(label: "车内温度", value: digits(car.inside), unit: "°C")
+                            Metric(label: "室外温度", value: digits(car.outside), unit: "°C")
+                        }
+                        Divider()
+                        NavigationLink { QueryView(name: "查车况") } label: {
+                            HStack {
+                                Label("完整车况", systemImage: "car.side")
+                                Spacer()
+                                Text(car.batteryAt?.timestamp ?? "等待上报").font(.caption).foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right").font(.caption)
+                            }
+                        }
+                    }
+                    WeekPanel(days: garage.week)
+                    Panel {
+                        SectionTitle(title: "用车总结")
+                        HStack {
+                            ForEach(["今日总结","本周总结","本月总结","年度总结"], id: \.self) { name in
+                                NavigationLink { QueryView(name: name) } label: {
+                                    Text(String(name.prefix(2))).frame(maxWidth: .infinity)
+                                }.buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                } else {
+                    EmptyState(text: "暂无车辆，等待 MQTT 上报")
+                }
+            }.padding(18).frame(maxWidth: 700).frame(maxWidth: .infinity)
+        }
+        .background(Color.paper.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .refreshable { await garage.refresh(force: true) }
+    }
+}
+
+struct Shortcut: View {
+    let name, icon, command: String
+    var body: some View {
+        NavigationLink { QueryView(name: command) } label: {
+            VStack(spacing: 9) {
+                Image(systemName: icon).font(.title3.weight(.medium)).frame(width: 49, height: 49)
+                    .background(Color.panel, in: Circle())
+                Text(name).font(.subheadline).foregroundStyle(.primary)
+            }.frame(maxWidth: .infinity)
+        }
+    }
+}
+
+struct DashboardHero: View {
+    let car: Vehicle
+    let connected: Bool
+    private var tint: Color { (car.battery ?? 100) < 20 ? .orange : .glow }
+    private var ratio: CGFloat { min(1, max(0, CGFloat(car.battery ?? 0) / 100)) }
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Circle().fill(connected && !car.offline ? tint : .orange).frame(width: 7,height: 7)
+                Text(connected ? car.status : "采集断开 · 历史读数").font(.subheadline.weight(.medium))
+                Spacer()
+                NavigationLink { QueryView(name: "实时行程") } label: {
+                    Label(car.state == "driving" ? "\(digits(car.speed, 0)) km/h" : "实时行程", systemImage: "location.north.fill")
+                        .font(.caption.bold()).padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(.white.opacity(0.13), in: Capsule())
+                }
+            }
+            ZStack {
+                Circle().trim(from: 0, to: 0.72).stroke(.white.opacity(0.12), style: StrokeStyle(lineWidth: 13, lineCap: .round))
+                Circle().trim(from: 0, to: 0.72 * ratio)
+                    .stroke(LinearGradient(colors: [tint, tint.opacity(0.52)], startPoint: .topTrailing, endPoint: .bottomLeading),
+                            style: StrokeStyle(lineWidth: 13, lineCap: .round))
+                    .shadow(color: tint.opacity(0.25), radius: 8)
+                Circle().inset(by: 17).trim(from: 0, to: 0.72)
+                    .stroke(.white.opacity(0.35), style: StrokeStyle(lineWidth: 5, dash: [1, 8]))
+            }
+            .rotationEffect(.degrees(140.4)).frame(width: 206, height: 206)
+            .overlay {
+                VStack(spacing: 3) {
+                    Image(systemName: car.state == "charging" ? "bolt.fill" : "car.side.fill")
+                        .font(.title2).foregroundStyle(tint)
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        Text(car.battery.map { String($0) } ?? "—")
+                            .font(.system(size: 58, weight: .semibold, design: .rounded))
+                            .contentTransition(.numericText())
+                        Text("%").font(.title3)
+                    }
+                    Text("\(digits(car.range, 0)) km").font(.system(.title3, design: .rounded, weight: .medium))
+                    Text("表显续航").font(.caption).foregroundStyle(.white.opacity(0.65))
+                }.monospacedDigit()
+            }.padding(.bottom, -12)
+            HStack {
+                Label(car.locked.map { $0 ? "车已上锁" : "车辆未锁" } ?? "车锁未知",
+                      systemImage: car.locked == false ? "lock.open" : "lock")
+                Spacer()
+                Label(car.sentry.map { $0 ? "哨兵已开启" : "哨兵已关闭" } ?? "哨兵未知",
+                      systemImage: "shield.lefthalf.filled")
+            }.font(.subheadline.weight(.medium))
+        }
+        .foregroundStyle(.white).tint(.white).padding(20)
+        .background(Contours())
+        .background(RadialGradient(colors: [Color(red: 0.04, green: 0.33, blue: 0.34), .ink],
+                                   center: .topTrailing, startRadius: 0, endRadius: 370))
+        .clipShape(RoundedRectangle(cornerRadius: 30))
+        .shadow(color: Color.ink.opacity(0.16), radius: 12, y: 6)
+    }
+}
+
+struct WeekPanel: View {
+    let days: [WeekDay]
+    @State private var metric = 0
+    private var values: [Double?] {
+        days.map { metric == 0 ? $0.KM : metric == 1 ? $0.Energy : Double($0.Sentry) }
+    }
+    var body: some View {
+        Panel {
+            let total = values.compactMap { $0 }.reduce(0, +)
+            let unit = ["km", "kWh", "%"][metric]
+            let available = values.contains { $0 != nil }
+            SectionTitle(title: "最近 7 天", detail: available ? "\(digits(total, metric == 2 ? 0 : 1)) \(unit)" : "")
+            Picker("指标", selection: $metric) {
+                Text("里程").tag(0); Text("净耗电").tag(1); Text("哨兵掉电").tag(2)
+            }.pickerStyle(.segmented)
+            if available {
+                Chart {
+                    ForEach(days.indices, id: \.self) { i in
+                        BarMark(x: .value("日期", days[i].Day), y: .value(unit, values[i] ?? 0))
+                            .foregroundStyle(i == days.count - 1 ? Color.forest : Color.forest.opacity(0.35))
+                            .cornerRadius(5)
+                    }
+                }.frame(height: 135)
+                Text(metric == 2 ? "仅统计观测到的哨兵开启时段" : "已结束行程 · 无读数的日期不计入合计")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else { Text("等待可用数据").font(.footnote).foregroundStyle(.secondary) }
+        }
+    }
+}

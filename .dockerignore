@@ -2,3 +2,5 @@
 .env
 teslamate-message-push
 data/
+ios/
+.github/

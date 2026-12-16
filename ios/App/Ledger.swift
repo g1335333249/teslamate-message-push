@@ -1,0 +1,265 @@
+import SwiftUI
+
+struct Ledger: View {
+    @EnvironmentObject var garage: Garage
+    @State private var section = 0
+    @State private var result: Finance?
+    @State private var message: String?
+    @State private var loading = false
+    @State private var editing: Expense?
+    @State private var deleting: Expense?
+    @State private var saving = false
+
+    private var query: [String:String] { garage.period.query(garage.selected) }
+    private var key: String { "\(garage.selected)-\(garage.period.from)-\(garage.period.to)" }
+
+    var body: some View {
+        List {
+            Section {
+                PeriodBar()
+                Picker("账单类型", selection: $section) {
+                    Text("收支").tag(0); Text("充电").tag(1); Text("充电站").tag(2)
+                }.pickerStyle(.segmented)
+            }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            if let message {
+                Section {
+                    Text(message).foregroundStyle(.orange)
+                    Button("重新读取") { Task { await fetch() } }
+                }
+            }
+            if garage.selected == 0 { EmptyState(text: "请先选择车辆") }
+            else if loading { ProgressView() }
+            else if let data = result {
+                switch section {
+                case 0: totals(data)
+                case 1: bills(data.Bills ?? [])
+                default: stations(data.Stations ?? [])
+                }
+            }
+        }.navigationTitle("账本")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) { CarPicker() }
+            ToolbarItem(placement: .topBarTrailing) {
+                if garage.enabled("ledger") && garage.selected > 0 && garage.period.valid {
+                    Button("记一笔", systemImage: "plus.circle.fill") {
+                        editing = Expense(Day: garage.period.to, Category: "停车")
+                    }
+                }
+            }
+        }
+        .task(id: key) { await fetch() }
+        .refreshable { await fetch() }
+        .disabled(saving)
+        .sheet(item: $editing) { entry in
+            ExpenseEditor(entry: entry) { updated in
+                await save(updated)
+            }
+        }
+        .confirmationDialog("删除这条本地记录？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
+            Button("删除", role: .destructive) {
+                Task { await save(Expense(ID: item.ID, Day: garage.period.to, Category: "删除")) }
+            }
+        }
+    }
+
+    @ViewBuilder private func totals(_ data: Finance) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("区间已记合计 · 元").font(.caption).foregroundStyle(.white.opacity(0.75))
+                Text("¥\(digits(data.Total, 2))").font(.system(.largeTitle, design: .rounded, weight: .bold))
+                    .monospacedDigit().foregroundStyle(Color.glow)
+                HStack {
+                    Metric(label: "充电", value: digits(data.Electric, 2))
+                    Metric(label: "其他费用", value: digits(data.Other, 2))
+                    Metric(label: "行驶 km", value: digits(data.KM))
+                }
+            }.foregroundStyle(.white).padding(20)
+                .background(Contours()).background(Color.ink).clipShape(RoundedRectangle(cornerRadius: 22))
+        }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        Section("年度预算 · \(garage.period.to.prefix(4))") {
+            LabeledContent("全年已记", value: "¥\(digits(data.YearTotal, 2))")
+            if data.Budget > 0 {
+                ProgressView(value: min(data.YearTotal / data.Budget, 1))
+                LabeledContent("年度预算", value: "¥\(digits(data.Budget, 2))")
+            }
+            if garage.enabled("ledger") {
+                Button("设置年度预算") { editing = Expense(Day: garage.period.to, Category: "预算", Amount: data.Budget) }
+            }
+        }
+        Section("费用分布") {
+            ForEach(data.Categories.keys.sorted(), id: \.self) { category in
+                LabeledContent(category, value: "¥\(digits(data.Categories[category], 2))")
+            }
+            ForEach(data.Summary ?? [], id: \.self) { line in Text(line).font(.footnote) }
+            Text("\(data.Missing) 次充电尚未记账").font(.footnote).foregroundStyle(.secondary)
+            if garage.enabled("csv") {
+                CSVShare(title: "分类汇总", rows: [["分类","金额"]] + data.Categories.keys.sorted().map { [$0, digits(data.Categories[$0], 2)] })
+            }
+        }
+        if let expenses = data.Expenses, !expenses.isEmpty {
+            Section("本地费用") {
+                ForEach(expenses.sorted { $0.Day > $1.Day }, id: \.ID) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        LabeledContent(item.Category, value: "¥\(digits(item.Amount, 2))")
+                        Text("\(item.Day)  \(item.Note)").foregroundStyle(.secondary).font(.caption)
+                    }.swipeActions {
+                        Button("删除", role: .destructive) { deleting = item }
+                    }
+                }
+                if garage.enabled("csv") {
+                    CSVShare(title: "本地费用", rows: [["日期","类别","金额","说明"]] + expenses.map { [$0.Day, $0.Category, digits($0.Amount, 2), $0.Note] })
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func bills(_ rows: [Finance.Bill]) -> some View {
+        if rows.isEmpty { EmptyState() }
+        ForEach(rows, id: \.ID) { bill in
+            Section {
+                LabeledContent(bill.Station, value: bill.Cost == nil ? "待补录" : "¥" + digits(bill.Cost, 2))
+                HStack {
+                    Metric(label: "充入", value: digits(bill.Added, 2), unit: "kWh")
+                    Metric(label: "用电", value: digits(bill.Used, 2), unit: "kWh")
+                    Metric(label: "峰值", value: digits(bill.Peak), unit: "kW")
+                }
+                if garage.enabled("chargeCharts") {
+                    NavigationLink("功率曲线") {
+                        ChargePlot(query: query, bill: bill)
+                    }
+                }
+                if garage.enabled("ledger") {
+                    if bill.Manual {
+                        Button("撤销补录", role: .destructive) {
+                            deleting = Expense(ID: "charge-\(bill.ID)", Day: garage.period.to, Category: "删除")
+                        }
+                    } else if bill.Cost == nil {
+                        Button("补录电费") {
+                            editing = Expense(Day: String(bill.Date.prefix(10)), Category: "充电", Session: bill.ID)
+                        }
+                    }
+                }
+            } header: { Text(bill.Date) }
+        }
+        if !rows.isEmpty && garage.enabled("csv") {
+            CSVShare(title: "充电明细", rows: [["结束时间","地点","充入 kWh","费用","峰值 kW"]] + rows.map {
+                [$0.Date, $0.Station, digits($0.Added, 2), digits($0.Cost, 2), digits($0.Peak)]
+            })
+        }
+    }
+
+    @ViewBuilder private func stations(_ rows: [Finance.Station]) -> some View {
+        if rows.isEmpty { EmptyState(text: garage.enabled("stations") ? "暂无可展示的充电站" : "充电站统计已关闭") }
+        ForEach(rows, id: \.Key) { station in
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Text(station.Name).font(.headline)
+                    Spacer()
+                    Button {
+                        Task {
+                            await save(Expense(ID: station.Key, Day: garage.period.to, Category: station.Star ? "取消收藏" : "收藏"))
+                        }
+                    } label: { Image(systemName: station.Star ? "star.fill" : "star").foregroundStyle(.orange) }
+                        .buttonStyle(.borderless).accessibilityLabel(station.Star ? "取消收藏" : "收藏")
+                }
+                HStack {
+                    Metric(label: "\(station.Count) 次充电", value: digits(station.KWh), unit: "kWh")
+                    Metric(label: "峰值", value: digits(station.Peak), unit: "kW")
+                    Metric(label: "已记费用", value: station.Priced == 0 ? "—" : digits(station.Cost, 2), unit: "元")
+                }
+            }
+        }
+        if !rows.isEmpty && garage.enabled("csv") {
+            CSVShare(title: "充电站", rows: [["地点","次数","充入 kWh","费用"]] + rows.map {
+                [$0.Name, String($0.Count), digits($0.KWh), digits($0.Cost, 2)]
+            })
+        }
+    }
+
+    private func fetch() async {
+        message = nil
+        result = nil
+        guard let client = garage.client, garage.period.valid, garage.selected > 0 else { return }
+        let current = key
+        loading = true
+        defer { if key == current { loading = false } }
+        do {
+            let response: Finance = try await client.read("finance", query)
+            if !Task.isCancelled && current == key { result = response }
+        } catch { if !Task.isCancelled && current == key { message = error.localizedDescription } }
+    }
+
+    private func save(_ item: Expense) async {
+        guard let client = garage.client, !saving else { return }
+        saving = true
+        message = nil
+        defer { saving = false }
+        let current = key
+        do {
+            let response: Finance = try await client.read("finance", query, body: JSONEncoder().encode(item))
+            if key == current { result = response }
+        } catch { message = error.localizedDescription + " 请先刷新核对明细，避免重复记账。" }
+        editing = nil
+    }
+}
+
+extension Expense: Identifiable { var id: String { ID + Category + String(Session) } }
+
+struct ExpenseEditor: View {
+    @State var entry: Expense
+    let save: (Expense) async -> Void
+    @State private var amount = ""
+    @State private var date = Date()
+    @State private var saving = false
+    @Environment(\.dismiss) private var dismiss
+    private var number: Double? { Double(amount.replacingOccurrences(of: ",", with: ".")) }
+    var body: some View {
+        NavigationStack {
+            Form {
+                if entry.Session == 0 {
+                    Picker("分类", selection: $entry.Category) {
+                        ForEach(["停车","保险","洗车","高速","保养","其他","预算"], id: \.self) { Text($0) }
+                    }
+                    DatePicker("日期", selection: $date, displayedComponents: .date)
+                    TextField("说明（可选）", text: $entry.Note)
+                } else { Text(entry.Day + " · 充电费用") }
+                TextField("金额（元）", text: $amount).keyboardType(.decimalPad)
+                Text("仅写入消息服务的本地账本，不修改 TeslaMate。").font(.footnote).foregroundStyle(.secondary)
+            }.navigationTitle("记一笔").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        guard let number else { return }
+                        entry.Day = Period.formatter().string(from: date)
+                        entry.Amount = number
+                        saving = true
+                        Task { await save(entry); saving = false }
+                    }.disabled(number == nil || !(0..<1e9).contains(number ?? -1))
+                }
+            }.disabled(saving)
+        }
+        .interactiveDismissDisabled(saving)
+        .onAppear {
+            date = Period.formatter().date(from: entry.Day) ?? Date()
+            if entry.Amount > 0 { amount = digits(entry.Amount, 2) }
+        }
+    }
+}
+
+struct ChargePlot: View {
+    let query: [String:String]
+    let bill: Finance.Bill
+    var body: some View {
+        Remote(key: String(bill.ID)) { client -> [Double] in
+            var q = query
+            q["session"] = String(bill.ID)
+            return try await client.read("dashboard", q)
+        } content: { values in
+            Panel {
+                SectionTitle(title: "充电功率", detail: bill.Date)
+                SeriesChart(numbers: values.map { Optional($0) }, labels: values.indices.map { "#\($0 + 1)" }, unit: "kW")
+            }.padding()
+        }.navigationTitle("充电曲线")
+    }
+}
