@@ -51,7 +51,7 @@ struct Ledger: View {
         .refreshable { await fetch() }
         .disabled(saving)
         .sheet(item: $editing) { entry in
-            ExpenseEditor(entry: entry) { updated in
+            ExpenseEditor(entry: entry, bill: result?.Bills?.first { $0.ID == entry.Session }) { updated in
                 await save(updated)
             }.privacyShield()
         }
@@ -205,12 +205,66 @@ struct Ledger: View {
 
 struct ExpenseEditor: View {
     @State var entry: Expense
+    let bill: Finance.Bill?
     let save: (Expense) async -> Void
+    @State private var byRate = false
+    @State private var rate = ""
+    @State private var useAdded = false
     @State private var amount = ""
     @State private var date = Date()
     @State private var saving = false
     @Environment(\.dismiss) private var dismiss
-    private var number: Double? { Double(amount.replacingOccurrences(of: ",", with: ".")) }
+    private var number: Double? {
+        if entry.Session == 0 { return Double(amount.replacingOccurrences(of: ",", with: ".")) }
+        guard let bill else { return nil }
+        if byRate {
+            guard let kWh = bill.billingEnergy(useAdded: useAdded) else { return nil }
+            return ChargeCost.total(rate, kWh: kWh)
+        }
+        return ChargeCost.total(amount)
+    }
+
+    @ViewBuilder private func chargeFields(_ bill: Finance.Bill) -> some View {
+        Section {
+            Label(bill.Station, systemImage: "bolt.fill").font(.headline)
+            Text(bill.Date).font(.subheadline).foregroundStyle(.secondary)
+        }
+        Section {
+            if let energy = bill.billingEnergy(useAdded: useAdded) {
+                Picker("录入方式", selection: $byRate) {
+                    Text("总金额").tag(false)
+                    Text("每 kWh 单价").tag(true)
+                }.pickerStyle(.segmented)
+                if byRate {
+                    if let used = bill.Used, used > 0, let added = bill.Added, added > 0 {
+                        Picker("计费电量", selection: $useAdded) {
+                            Text("用电量 · \(used.formatted()) kWh").tag(false)
+                            Text("充入量 · \(added.formatted()) kWh").tag(true)
+                        }
+                    } else {
+                        LabeledContent((bill.Used ?? 0) > 0 ? "用电量" : "充入量", value: "\(energy.formatted()) kWh")
+                    }
+                }
+            } else {
+                Text("没有可用的电量数据，请直接填写总金额。").font(.footnote).foregroundStyle(.secondary)
+            }
+            LabeledContent(byRate ? "单价" : "总金额") {
+                TextField(byRate ? "0.0000" : "0.00", text: byRate ? $rate : $amount)
+                    .multilineTextAlignment(.trailing).keyboardType(.decimalPad)
+                    .accessibilityLabel(byRate ? "单价，元每千瓦时" : "总金额，元")
+                Text(byRate ? "元/kWh" : "元").fixedSize()
+            }
+            if !(byRate ? rate : amount).isEmpty && number == nil {
+                Text(byRate ? "请检查单价和合计金额，单价最多 6 位小数。" : "请填写非负金额，最多 2 位小数。")
+                    .font(.footnote).foregroundStyle(.orange)
+            }
+            LabeledContent("入账合计") {
+                Text(number.map { "¥" + digits($0, 2) } ?? "—")
+                    .font(.title2.bold()).monospacedDigit().foregroundStyle(.tint)
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -220,10 +274,14 @@ struct ExpenseEditor: View {
                     }
                     DatePicker("日期", selection: $date, displayedComponents: .date)
                     TextField("说明（可选）", text: $entry.Note)
-                } else { Text(entry.Day + " · 充电费用") }
-                TextField("金额（元）", text: $amount).keyboardType(.decimalPad)
+                    TextField("金额（元）", text: $amount).keyboardType(.decimalPad)
+                } else if let bill {
+                    chargeFields(bill)
+                } else {
+                    Text("充电记录已变更，请刷新后重试。")
+                }
                 Text("仅写入消息服务的本地账本，不修改 TeslaMate。").font(.footnote).foregroundStyle(.secondary)
-            }.navigationTitle("记一笔").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle(entry.Session == 0 ? "记一笔" : "补录电费").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

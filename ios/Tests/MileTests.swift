@@ -2,6 +2,19 @@ import XCTest
 @testable import Mile
 
 final class MileTests: XCTestCase {
+    func testChargeCost() {
+        XCTAssertEqual(ChargeCost.total("38.85"), 38.85)
+        XCTAssertEqual(ChargeCost.total("0,55", kWh: 24.22), 13.32)
+        XCTAssertEqual(ChargeCost.total("0.555555", kWh: 30), 16.67)
+        XCTAssertEqual(ChargeCost.total("1.005", kWh: 1), 1.01)
+        XCTAssertEqual(ChargeCost.total("0", kWh: 25), 0)
+        XCTAssertNil(ChargeCost.total("1.005"))
+        XCTAssertNil(ChargeCost.total("0.5", kWh: 0))
+        for text in ["", ".", "-1", "1e3", "0.1234567", "1.2.3", "1000000000"] {
+            XCTAssertNil(ChargeCost.total(text, kWh: 1))
+        }
+    }
+
     func testAddress() throws {
         for name in ["EXAMPLE.org", "https://example.org:443/admin", "https://example.org/admin/"] {
             XCTAssertEqual(try AdminClient.endpoint(name).absoluteString, "https://example.org/admin/")

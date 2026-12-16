@@ -86,3 +86,11 @@ body{min-height:100vh;display:flow-root}
 .dark nav button.active{color:var(--accent);border-color:var(--accent)}
 .dark .atlas{color:#23384d}
 @media(max-width:640px){.calendar{gap:3px}.calendar button,.calendar small{font-size:11px;overflow-wrap:anywhere}.summaryGrid{grid-template-columns:1fr 1fr;gap:7px}.sheet td,.sheet th{padding:8px}.saveBar{font-size:13px}}
+.chargeEditor{width:min(380px,92vw);padding:0;border:0;border-radius:18px;background:transparent;color:inherit}
+.chargeEditor::backdrop{background:#071b30a6}
+.chargeEditor form{width:100%;margin:0;gap:14px;padding:24px;overflow-wrap:anywhere}
+.chargeEditor select{width:100%;margin-top:6px}
+.chargeEditor input{font-size:18px;cursor:text;font-variant-numeric:tabular-nums}
+.chargeEditor output{background:#06856f14;color:var(--accent);padding:14px;border-radius:12px;font-size:18px;font-weight:650;font-variant-numeric:tabular-nums}
+.chargeEditor button{flex:1}
+.chargeEditor button:disabled{opacity:.5;cursor:default}

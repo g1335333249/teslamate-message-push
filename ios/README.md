@@ -20,6 +20,8 @@ iOS 和 iPadOS 17 及以上版本。SwiftUI 直接访问现有的 `/admin/` JSON
 
 足迹地图使用 Apple 地图绘制服务器返回的路线与采样密度，遵守隐私断点。开启导出后可保存 GPX、KML 或 GeoJSON。行程卡片里的交互地图通过 App 内的 Safari 视图打开原链接，沿用后台的高德配置和轨迹回放。链接本身可访问行程，分享和导出时请保护位置隐私。
 
+在「账本 → 充电 → 补录电费」填写总金额或每 kWh 单价。单价最多 6 位小数，默认按用电量计算，可切换为充入量。缺少用电量时使用充入量，两者都不可用时请直接填总金额。核对合计后保存，账本仅记录最终金额（精确到分）。
+
 ## GitHub Actions 构建
 
 [打开 iOS · Mile 工作流](https://github.com/g1335333249/teslamate-message-push/actions/workflows/ios.yml)。提交 iOS 代码或工作流变更时自动构建，也可点 **Run workflow** 选择 `main` 手动构建。不需要在本机安装 Xcode。流水线只构建真机 Release，使用 XcodeGen 从 `project.yml` 生成工程，在 GitHub 的 macOS 运行器上生成图标并打包。

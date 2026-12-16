@@ -90,6 +90,72 @@ function dayView(wrap,name,d){
  }
  wrap.append(node('p','点击日期查看当天出发的行程','note'),cal,grid(['日期','行程','里程 km','耗电 kWh','驾驶分钟'],days.filter(x=>x.Drives).map(x=>[x.Day,x.Drives,money(x.KM),x.Missing?null:money(x.KWh),Math.round(x.Minutes)]),'行程日历'));
 }
+// Use decimal digits for the product so half cents round up consistently with iOS.
+function chargeTotal(input,kWh=null){
+ const text=input.trim().replace(',','.');
+ if(!/^(?=.*\d)\d{0,15}(?:\.\d{0,6})?$/.test(text))return null;
+ if(kWh===null&&(text.split('.')[1]||'').length>2)return null;
+ const quantity=String(kWh??1);
+ if(!/^\d+(?:\.\d+)?$/.test(quantity)||!(Number(quantity)>0))return null;
+ const scale=10n**BigInt([text,quantity].reduce((n,s)=>n+(s.split('.')[1]||'').length,0));
+ const product=BigInt(text.replace('.',''))*BigInt(quantity.replace('.',''));
+ const cents=(product*100n+scale/2n)/scale;
+ return cents<100000000000n?Number(cents)/100:null;
+}
+
+function chargeEditor(wrap,b,save){
+ const dialog=node('dialog',null,'chargeEditor'),form=node('form');
+ dialog.setAttribute('aria-label','补录电费');
+ const mode=node('select'),energy=node('select'),field=node('input');
+ const label=(name,control)=>{
+  const el=node('label',name);el.append(control);return el;
+ };
+ mode.add(new Option('总金额','total'));
+ for(const [name,value] of [['用电量',b.Used],['充入量',b.Added]]){
+  if(Number.isFinite(value)&&value>0)energy.add(new Option(name+' · '+value+' kWh',value));
+ }
+ if(energy.length)mode.add(new Option('每 kWh 单价','rate'));
+ const basis=label('计费电量',energy),title=node('span'),entry=node('label');
+ entry.append(title,field);
+ field.inputMode='decimal';field.autocomplete='off';
+ const preview=node('output'),buttons=node('div',null,'actions'),submit=node('button','保存','primary');
+ const cancel=action('取消',()=>dialog.close());
+ buttons.append(cancel,submit);
+ const drafts={total:'',rate:''};
+ const amount=()=>chargeTotal(field.value,mode.value==='rate'?Number(energy.value):null);
+ function update(){
+  const rate=mode.value==='rate',total=amount();
+  drafts[mode.value]=field.value;
+  basis.hidden=!rate;
+  title.textContent=rate?'单价（元/kWh）':'总金额（元）';
+  field.placeholder=rate?'最多 6 位小数':'最多 2 位小数';
+  preview.textContent=total!==null?'入账合计  ¥'+money(total):field.value?'请检查输入值和小数位数':'入账合计  —';
+  submit.disabled=total===null;
+ }
+ mode.onchange=()=>{field.value=drafts[mode.value];update();field.focus()};
+ field.oninput=energy.onchange=update;
+ let saving=false;
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  const total=amount();
+  if(total===null||saving)return;
+  saving=true;
+  for(const control of [mode,energy,field,cancel,submit])control.disabled=true;
+  try{await save(total);dialog.close()}
+  catch(e){
+   saving=false;
+   for(const control of [mode,energy,field,cancel,submit])control.disabled=false;
+   preview.textContent=e.message;
+  }
+ };
+ dialog.oncancel=e=>{if(saving)e.preventDefault()};
+ dialog.onclose=()=>dialog.remove();
+ form.append(node('strong','补录电费'),node('small',b.Date+' · '+b.Station),
+  energy.length?label('录入方式',mode):node('small','没有可用的电量数据，请直接填写总金额。'),
+  basis,entry,preview,buttons);
+ dialog.append(form);wrap.append(dialog);update();dialog.showModal();field.focus();
+}
+
 function budgetView(wrap,name,d,params){
  const refreshBill=async body=>{await api('api/finance?'+params,body);await refresh()};
  const bill=(cat,amount,day,note='',id='',session=0)=>refreshBill({Category:cat,Amount:amount,Day:day,Note:note,ID:id,Session:session});
@@ -102,11 +168,8 @@ function budgetView(wrap,name,d,params){
  wrap.append(curve,grid(['充电结束','位置','充入 kWh','费用','峰值 kW','功率','记账'],(d.Bills||[]).map(b=>[b.Date,b.Station,money(b.Added),money(b.Cost)+(b.Manual?' · 补录':''),b.Peak,!flags.chargeCharts?'已关闭':action('曲线',async()=>{
  const data=await api('api/dashboard?'+params+'&session='+b.ID);
  curve.replaceChildren(plot(b.Date+' · 功率曲线（按采样顺序）',data,data.map((_,i)=>'#'+(i+1)),'kW'));curve.scrollIntoView({block:'center'})
- }),!flags.ledger?'':b.Manual?action('撤销补录',()=>{if(confirm('撤销本条补录？'))return bill('删除',0,serverDay,'','charge-'+b.ID)}):b.Cost==null?action('补录',()=>{
- const raw=prompt('本次实际费用（元）');if(!raw?.trim())return;
- if(!Number.isFinite(+raw)||+raw<0)throw Error('金额无效');
- return bill('充电',+raw,b.Date.slice(0,10),'','',b.ID)
- }):'TeslaMate']), '充电记录'));return
+ }),!flags.ledger?'':b.Manual?action('撤销补录',()=>{if(confirm('撤销本条补录？'))return bill('删除',0,serverDay,'','charge-'+b.ID)}):b.Cost==null?action('补录',()=>
+ chargeEditor(wrap,b,total=>bill('充电',total,b.Date.slice(0,10),'','',b.ID))):'TeslaMate']), '充电记录'));return
  }
  wrap.append(metrics([['区间已记合计',money(d.Total)+' 元'],['充电费用',money(d.Electric)+' 元'],['年度已记 / 预算',money(d.YearTotal)+' / '+(d.Budget||'—')]]));
  wrap.append(node('p','按结束时间记账，'+d.Missing+' 次充电未记账。年度取结束日期所在年份。','note'));
