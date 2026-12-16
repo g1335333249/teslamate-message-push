@@ -1,0 +1,7 @@
+*.xcodeproj/
+DerivedData/
+App/Images.xcassets/AppIcon.appiconset/
+dist/
+*.mobileprovision
+*.p12
+*.ipa

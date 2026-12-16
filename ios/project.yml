@@ -1,0 +1,44 @@
+name: Mile
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: 1.0.0
+    GENERATE_INFOPLIST_FILE: YES
+    SUPPORTS_MACCATALYST: NO
+targets:
+  Mile:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.teslamatepush.mile
+        INFOPLIST_KEY_CFBundleDisplayName: 行迹
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_NSFaceIDUsageDescription: 用于解锁行迹，保护车辆位置和行程信息。
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  MileTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Mile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.teslamatepush.mile.tests
+schemes:
+  Mile:
+    build:
+      targets:
+        Mile: all
+    test:
+      targets: [MileTests]

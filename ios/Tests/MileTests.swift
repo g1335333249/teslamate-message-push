@@ -1,0 +1,79 @@
+import XCTest
+@testable import Mile
+
+final class MileTests: XCTestCase {
+    func testAddress() throws {
+        for name in ["EXAMPLE.org", "https://example.org:443/admin", "https://example.org/admin/"] {
+            XCTAssertEqual(try AdminClient.endpoint(name).absoluteString, "https://example.org/admin/")
+        }
+        for name in ["http://example.org", "https://foo@example.org", "https://example.org/x",
+                     "https://example.org/admin?token=bad", "https://example.org/#x", ""] {
+            XCTAssertThrowsError(try AdminClient.endpoint(name))
+        }
+        XCTAssertNil(BrowserLink("javascript:alert(1)"))
+        XCTAssertNil(BrowserLink("http://example.org"))
+    }
+
+    func testAPIContractAndMissingValues() throws {
+        let json = #"{"connected":false,"cars":[{"id":1,"name":"Car","state":"","offline":true,"km":null}],"commands":[],"now":"2026-12-15T23:00:00-08:00","flags":{"maps":true}}"#
+        let value = try JSONDecoder().decode(Overview.self, from: Data(json.utf8))
+        XCTAssertEqual(value.cars.first?.status, "离线")
+        XCTAssertEqual(digits(value.cars.first?.km), "—")
+        let period = Period(today: value.now)
+        XCTAssertEqual(period.from, "2026-12-01")
+        XCTAssertEqual(period.to, "2026-12-15")
+        let raw = #"{"Revision":2,"Values":{"future":"x"},"Flags":{"unknown":true}}"#
+        let prefs = try JSONDecoder().decode(Preferences.self, from: Data(raw.utf8))
+        XCTAssertEqual(try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(prefs)), prefs)
+    }
+
+    @MainActor func testPrivacyGapsAndCSV() async {
+        let points = (0..<4).map { Atlas.Point(p: [30.0, 110 + Double($0)], gap: $0 == 2) }
+        let lines = RouteAtlas.segments([Atlas.Trip(ID: 1, Date: "", KM: 3, Points: points)])
+        XCTAssertEqual(lines.map { $0.points.count }, [2, 2])
+        let csv = CSVShare.encode([["=2+2", "a,\"b", "-5"]])
+        XCTAssertTrue(String(decoding: csv, as: UTF8.self).contains("\"'=2+2\",\"a,\"\"b\",\"-5\""))
+    }
+
+    @MainActor func testCookieAndSingleRenewal() async throws {
+        let conf = URLSessionConfiguration.ephemeral
+        conf.protocolClasses = [Stub.self]
+        let client = AdminClient(try AdminClient.endpoint("example.org"), configuration: conf)
+        client.remember = true
+        client.savedPassword = { _ in "fake" }
+        try await client.login("fake")
+        async let first = client.data("overview")
+        async let second = client.data("week")
+        let values = try await [first, second]
+        XCTAssertEqual(values, [Data("ok".utf8), Data("ok".utf8)])
+        XCTAssertEqual(Stub.logins, 2)
+        client.close()
+    }
+}
+
+private final class Stub: URLProtocol {
+    static var logins = 0
+    private static let lock = NSLock()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-TeslaMate"), "admin")
+        var headers: [String:String] = [:]
+        let code: Int
+        let url = request.url!
+        if url.path == "/admin/login" {
+            Self.lock.lock()
+            Self.logins += 1
+            headers["Set-Cookie"] = "tm_admin=value\(Self.logins); Path=/admin/; Max-Age=28800; HttpOnly; Secure; SameSite=Strict"
+            Self.lock.unlock()
+            code = 204
+        } else {
+            code = request.value(forHTTPHeaderField: "Cookie") == "tm_admin=value2" ? 200 : 401
+        }
+        let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if code == 200 { client?.urlProtocol(self, didLoad: Data("ok".utf8)) }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
