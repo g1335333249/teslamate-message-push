@@ -17,7 +17,6 @@ final class Garage: ObservableObject {
     private var refreshing = false
     private var authenticating = false
     private var lastWeek = Date.distantPast
-    private(set) var demo = false
 
     var car: Vehicle? { overview?.cars.first { $0.id == selected } }
     var today: String { String((overview?.now ?? "").prefix(10)) }
@@ -28,17 +27,6 @@ final class Garage: ObservableObject {
     func start() async {
         guard !didStart else { return }
         didStart = true
-        #if DEBUG
-        if let index = CommandLine.arguments.firstIndex(of: "-showcase"),
-           CommandLine.arguments.indices.contains(index+1) {
-            demo = true
-            overview = Showcase.overview
-            selected = 1
-            week = Showcase.week
-            period = Period(today: today)
-            return
-        }
-        #endif
         guard saved else { return }
         if requiresUnlock {
             locked = true

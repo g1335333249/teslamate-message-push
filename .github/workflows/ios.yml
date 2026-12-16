@@ -6,6 +6,12 @@ on:
   pull_request:
     paths: ['ios/**', '.github/workflows/ios.yml']
   workflow_dispatch:
+    inputs:
+      sign_device:
+        description: 'Also create an encrypted Ad Hoc IPA (main only, requires ios-signing secrets)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -24,12 +30,46 @@ jobs:
         run: command -v xcodegen || brew install xcodegen
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
-      - name: Test, capture previews and package iOS
+      - name: Build iPhone and iPad release
         run: bash ios/ci/build.sh
-      - name: Save unsigned IPA, simulator and previews
+      - name: Save unsigned device IPA
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: Mile-iOS-${{ github.run_number }}
-          path: ios/dist/
+          path: ios/dist/Mile-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+  sign:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_device
+    environment: ios-signing
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare project
+        working-directory: ios
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          command -v xcodegen || brew install xcodegen
+          command -v 7zz || brew install sevenzip
+          swift ci/icon.swift
+          xcodegen generate
+      - name: Sign for registered devices and encrypt
+        run: bash ios/ci/sign.sh
+        env:
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
+          IOS_ARCHIVE_PASSWORD: ${{ secrets.IOS_ARCHIVE_PASSWORD }}
+      - name: Save encrypted IPA
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Mile-device-${{ github.run_number }}
+          path: ${{ runner.temp }}/Mile-device.7z
+          if-no-files-found: error
+          retention-days: 2

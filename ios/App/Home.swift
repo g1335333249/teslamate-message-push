@@ -15,11 +15,6 @@ struct MainTabs: View {
             NavigationStack { Management() }
                 .tabItem { Label("管理", systemImage: "slider.horizontal.3") }.tag(3)
         }
-        .onAppear {
-            #if DEBUG
-            if garage.demo, let i = CommandLine.arguments.firstIndex(of: "-showcase") { tab = Int(CommandLine.arguments[i+1]) ?? 0 }
-            #endif
-        }
     }
 }
 
