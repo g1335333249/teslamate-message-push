@@ -8,7 +8,7 @@ struct VehicleProfile: Codable, Equatable {
     var capacity = ""
     var price = ""
     var company = ""
-    var paint: Color { [Color.white,.blue,.red,.gray,.black][min(4,max(0,color))] }
+    var finish: VehicleFinish { VehicleFinish(rawValue: color) ?? .pearl }
 }
 
 extension Garage {

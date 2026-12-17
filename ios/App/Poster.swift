@@ -29,7 +29,7 @@ struct PosterShare:View {
             HStack{Text("行迹").font(.title.bold());Spacer();Text(String(trip.Start.prefix(10))).font(.headline)}
             Text("DRIVE  JOURNAL").tracking(4).font(.caption.bold()).foregroundStyle(Color.glow)
             Text(digits(trip.KM,2)+" km").font(.system(size:50,weight:.bold,design:.rounded)).monospacedDigit()
-            TouringCar(paint:garage.profile.paint,extended:garage.profile.model.contains("Y L"))
+            VehicleArtwork(finish: garage.profile.finish)
             if show {Text(trip.title).font(.title3.bold())}
             Text("行驶 "+digits(trip.Minutes,0)+" 分钟 · 均速 "+digits(trip.KM*60/trip.Minutes)+" km/h")
             Divider().overlay(.white)

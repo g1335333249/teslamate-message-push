@@ -22,61 +22,6 @@ extension String {
     }
 }
 
-// A scalable side profile drawn in points, with distinct glass, rocker and wheel layers.
-struct TouringCar: View {
-    var paint: Color
-    var extended: Bool
-    var body: some View {
-        Canvas { c, size in
-            let scale = min(size.width / 360, size.height / 122)
-            c.translateBy(x: (size.width-360*scale)/2, y: 0)
-            c.scaleBy(x: scale,y: scale)
-            c.fill(Path(ellipseIn: CGRect(x: 14,y: 98,width: 330,height: 22)),with: .color(.black.opacity(0.4)))
-            let roof: CGFloat = extended ? 83 : 109
-            var shell = Path()
-            shell.move(to: CGPoint(x: 10,y: 86))
-            shell.addQuadCurve(to: CGPoint(x: 14,y: 46), control: CGPoint(x: 5,y: 68))
-            shell.addCurve(to: CGPoint(x: 182,y: 11),control1: CGPoint(x: 51,y: 47),control2: CGPoint(x: roof-14,y: 1))
-            shell.addCurve(to: CGPoint(x: 268,y: 48), control1: CGPoint(x: 218,y: 15), control2: CGPoint(x: 246,y: 39))
-            shell.addQuadCurve(to: CGPoint(x: 350,y: 80),control: CGPoint(x: 344,y: 56))
-            shell.addLine(to: CGPoint(x: 345,y: 96))
-            shell.addQuadCurve(to: CGPoint(x: 10,y: 86),control: CGPoint(x: 92,y: 104))
-            c.fill(shell,with: .linearGradient(Gradient(colors:[.white,paint,.white.opacity(0.93),paint,paint.opacity(0.4)]),startPoint: CGPoint(x: 180,y: 8),endPoint: CGPoint(x: 175,y: 105)))
-            c.stroke(shell,with: .color(.white.opacity(0.45)),lineWidth: 1)
-            var glass = Path()
-            glass.move(to: CGPoint(x: 46,y: 43))
-            glass.addCurve(to: CGPoint(x: 255,y: 49),control1: CGPoint(x: roof,y: 12),control2: CGPoint(x: 176,y: -6))
-            glass.closeSubpath()
-            c.fill(glass,with: .linearGradient(Gradient(colors:[.ink,.black,.teal.opacity(0.8)]),startPoint: CGPoint(x: 90,y: 50),endPoint: CGPoint(x: 135,y: -12)))
-            for x: CGFloat in [90,160,236] {
-                var seam = Path()
-                seam.move(to: CGPoint(x:x+8,y: x == 160 ? 15 : 34))
-                seam.addLine(to:CGPoint(x:x,y:47))
-                c.stroke(seam,with:.color(.ink),lineWidth:4)
-                seam.addLine(to:CGPoint(x:x+5,y:91))
-                c.stroke(seam,with:.color(.ink.opacity(0.35)),lineWidth:0.7)
-            }
-            for x: CGFloat in [108,179] {
-                c.fill(Path(roundedRect:CGRect(x:x,y:56,width:16,height:2.5),cornerRadius:1),with:.color(.ink))
-            }
-            for x: CGFloat in [69,285] {
-                c.drawLayer { wheel in
-                    wheel.translateBy(x:x,y:87)
-                    for (r,color) in [(CGFloat(28),Color.black),(21,.gray),(18,.ink),(5,.white)] {
-                        wheel.fill(Path(ellipseIn:CGRect(x:-r,y:-r,width:2*r,height:2*r)),with:.color(color))
-                    }
-                    for _ in 0..<10 {
-                        wheel.rotate(by:.degrees(36))
-                        wheel.fill(Path(CGRect(x:3,y:0,width:16,height:2)),with:.color(.white.opacity(0.6)))
-                    }
-                }
-            }
-            c.fill(Path(roundedRect:CGRect(x:13,y:51,width:24,height:5),cornerRadius:2),with:.color(.red))
-            c.fill(Path(roundedRect:CGRect(x:304,y:61,width:28,height:4),cornerRadius:2),with:.color(.white))
-        }.aspectRatio(360.0/122,contentMode:.fit).accessibilityHidden(true)
-    }
-}
-
 struct RoutePlan:Decodable {
     struct Target:Decodable {let point:[Double]}
     let name:String?
@@ -118,7 +63,7 @@ struct Cockpit: View {
             if charging { chargingPanel }
             else if driving { drivingPanel }
             else {
-                TouringCar(paint:profile.paint,extended:profile.model.contains("Y L"))
+                VehicleArtwork(finish: profile.finish).equatable()
                 HStack {
                     Label(live.place?.isEmpty == false ? live.place! : "停车详情",systemImage:"parkingsign.circle.fill")
                     Spacer()

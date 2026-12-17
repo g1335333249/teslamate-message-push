@@ -1,7 +1,6 @@
 import SwiftUI
 import UserNotifications
 import MapKit
-import Charts
 
 struct CarePlan:Identifiable,Codable {
     var id=UUID()
@@ -22,6 +21,34 @@ struct VehicleCare:View {
     @EnvironmentObject var garage:Garage
     @State var profile=VehicleProfile()
     @State var draft:CarePlan?
+    @State private var history = TireHistory()
+    private var trendKey: String? {
+        guard garage.enabled("tireTrend"), garage.selected > 0, let now = garage.overview?.now else { return nil }
+        // The service samples at most once an hour. Ignore ten-second overview updates.
+        return garage.scope + "|" + String(now.prefix(13))
+    }
+
+    @MainActor private func loadTrend(force: Bool = false) async {
+        guard let key = trendKey, let client = garage.client else {
+            history = TireHistory()
+            return
+        }
+        let scope = garage.scope
+        guard let request = history.begin(scope: scope, key: key, force: force) else { return }
+        var query = Period.quick("今年", today: garage.today).query(garage.selected)
+        query["view"] = "tireTrend"
+        do {
+            let rows: [TireSample] = try await client.read("dashboard", query)
+            try Task.checkCancellation()
+            guard garage.scope == scope, garage.client === client, trendKey == key else { return }
+            history.finish(request, key: key, rows: rows)
+        } catch {
+            if !Task.isCancelled, garage.scope == scope, trendKey == key {
+                history.fail(request, message: error.localizedDescription)
+            }
+        }
+    }
+
     var plans:[CarePlan]{garage.local("care",[])}
     func put(_ plan:CarePlan) {
         var updated=plans.filter{$0.id != plan.id};updated.append(plan);garage.store("care",updated)
@@ -29,18 +56,25 @@ struct VehicleCare:View {
     var body:some View{
         List{
             Section {
-                TouringCar(paint:profile.paint,extended:profile.model.contains("Y L")).padding().background(Color.ink,in:RoundedRectangle(cornerRadius:16))
+                VehicleArtwork(finish: profile.finish)
+                    .equatable()
+                    .padding(.vertical, 16)
+                    .background(LinearGradient(colors: [.ink, Color(red: 0.05, green: 0.28, blue: 0.30)],
+                                               startPoint: .bottomLeading, endPoint: .topTrailing))
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
                 DisclosureGroup("车辆档案 · "+profile.model){
                     TextField("车型",text:$profile.model)
                     Picker("车身颜色",selection:$profile.color){
-                        ForEach(Array(["珍珠白","深海蓝","烈焰红","星空灰","纯黑"].enumerated()),id:\.offset){idx,name in Text(name).tag(idx)}
+                        ForEach(VehicleFinish.allCases, id: \.rawValue) { finish in
+                            Text(finish.title).tag(finish.rawValue)
+                        }
                     }
                     TextField("交付日期",text:$profile.delivery)
                     TextField("轮毂尺寸",text:$profile.wheels)
                     TextField("新车容量 kWh",text:$profile.capacity).keyboardType(.decimalPad)
                     TextField("购车价（元）",text:$profile.price).keyboardType(.decimalPad)
                     TextField("保险公司",text:$profile.company)
-                    Text("本机自动保存 · 车身为示意图").font(.caption)
+                    Text("本机自动保存 · 车辆图片采用 Model Y L 配置").font(.caption)
                 }
             }
             Section("停车助手"){
@@ -57,12 +91,11 @@ struct VehicleCare:View {
                 NavigationLink("本次停车与哨兵"){QueryView(name:"查停车")}
             }
             Section("胎压 · bar") {
-                if let tires=garage.car?.live?.tires,tires.count==4 {
-                    Grid(horizontalSpacing:28,verticalSpacing:14) {
-                        GridRow {wheel("左前",tires[0]);Image(systemName:"car.side");wheel("右前",tires[1])}
-                        GridRow {wheel("左后",tires[2]);Image(systemName:"car.rear");wheel("右后",tires[3])}
-                    }.frame(maxWidth:.infinity)
-                    if garage.enabled("tireTrend"){TireChart()}
+                if let live = garage.car?.live {
+                    TireReadings(values: live.tires ?? []).equatable()
+                }
+                if trendKey != nil {
+                    TireTrend(rows: history.rows, message: history.message).equatable()
                 }
                 NavigationLink("胎压与告警"){QueryView(name:"查胎压")}
             }
@@ -87,11 +120,16 @@ struct VehicleCare:View {
                 NavigationLink("历史告警与提醒"){IncidentHistory()}
             }
         }.navigationTitle("车辆与养护")
-        .onAppear{profile=garage.profile}
+        // Keep the request outside the lazy List rows. Recycling a row must not restart it.
+        .task(id: trendKey) { await loadTrend() }
+        .refreshable {
+            await garage.refresh()
+            await loadTrend(force: true)
+        }
+        .onAppear { profile = garage.profile }
         .onChange(of:profile){_,new in garage.store("profile",new)}
         .sheet(item:$draft){ plan in PlanEditor(plan:plan){put($0)}.privacyShield() }
     }
-    func wheel(_ title:String,_ pressure:Double?)->some View{Metric(label:title,value:digits(pressure,2))}
 }
 
 struct PlanEditor:View {
@@ -131,29 +169,6 @@ struct PlanEditor:View {
                     }
                 }.disabled(busy || (!plan.byDate && (Double(plan.mileage) ?? 0)<=0))
             }
-        }
-    }
-}
-
-struct TireChart:View {
-    struct Row:Decodable {let At:String;let Raw:[Double]}
-    @EnvironmentObject var garage:Garage
-    var body:some View{
-        Remote(key:garage.scope){client -> [Row] in
-            var q=Period.quick("今年",today:garage.today).query(garage.selected);q["view"]="tireTrend"
-            return try await client.read("dashboard",q)
-        } content:{rows in
-            if rows.count>1 {
-                Chart{
-                    ForEach(0..<4,id:\.self){wheel in
-                        ForEach(rows.suffix(30),id:\.At){r in
-                            LineMark(x:.value("日期",String(r.At.prefix(10))),y:.value("bar",r.Raw[wheel]))
-                                .foregroundStyle(by:.value("轮位",["左前","右前","左后","右后"][wheel]))
-                        }
-                    }
-                }.chartXAxis(.hidden).frame(height:168)
-                Text("今年最近 30 个采样日").font(.caption)
-            }else{Text("等待连续两天的胎压采样").font(.caption)}
         }
     }
 }

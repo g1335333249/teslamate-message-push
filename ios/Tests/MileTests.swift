@@ -2,6 +2,36 @@ import XCTest
 @testable import Mile
 
 final class MileTests: XCTestCase {
+    func testTireHistorySurvivesRefreshAndIgnoresStaleResponses() throws {
+        var state = TireHistory()
+        let row = TireSample(At: "2026-12-17T08:00:00+08:00", Raw: [2.5, 2.6, 2.7, 2.8])
+        let first = try XCTUnwrap(state.begin(scope: "car1", key: "08", force: false))
+        state.finish(first, key: "08", rows: [row])
+        XCTAssertNil(state.begin(scope: "car1", key: "08", force: false))
+        let next = try XCTUnwrap(state.begin(scope: "car1", key: "09", force: false))
+        XCTAssertEqual(state.rows, [row])
+        let forced = try XCTUnwrap(state.begin(scope: "car1", key: "09", force: true))
+        state.finish(next, key: "09", rows: [])
+        state.fail(forced, message: "offline")
+        XCTAssertEqual(state.rows, [row])
+        XCTAssertEqual(state.message, "offline")
+        XCTAssertNotNil(state.begin(scope: "car2", key: "08", force: false))
+        XCTAssertNil(state.rows)
+        XCTAssertNil(state.message)
+    }
+
+    func testTireHistoryRequiresFourWheelsAndUniqueDays() throws {
+        var history = TireHistory()
+        let id = try XCTUnwrap(history.begin(scope: "car", key: "day", force: false))
+        let earlier = TireSample(At: "2026-12-17T10:00:00Z", Raw: [2.7, 2.5, 2.5, 2.7])
+        let latest = TireSample(At: "2026-12-17T11:00:00Z", Raw: [2.6, 2.5, 2.5, 2.7])
+        history.finish(id, key: "day", rows: [
+            latest, earlier, TireSample(At: "2026-12-16T10:00:00Z", Raw: [2.7]),
+            TireSample(At: "2026-12-15T10:00:00Z", Raw: [2.7, 2.5, 0, 2.7])
+        ])
+        XCTAssertEqual(history.rows, [latest])
+    }
+
     func testChargeCost() {
         XCTAssertEqual(ChargeCost.total("38.85"), 38.85)
         XCTAssertEqual(ChargeCost.total("0,55", kWh: 24.22), 13.32)
