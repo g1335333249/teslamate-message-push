@@ -54,7 +54,22 @@ func (a *adminServer) dashboard(w http.ResponseWriter, r *http.Request, c config
 		return
 	}
 	view := r.URL.Query().Get("view")
-	if view != "calendar" && view != "parkingTimeline" && view != "energyCharts" && view != "batteryCharts" || !c.on(view) {
+	if view == "tireTrend" && c.on(view) {
+		records, e := extras[trendReading](c.store, carPrefix("tyres", id))
+		if e != nil {
+			w.WriteHeader(500)
+			return
+		}
+		data := []trendReading{}
+		for _, v := range records {
+			if v.Raw[0] > 0 && !v.At.Before(period.start) && v.At.Before(period.end) {
+				data = append(data, v)
+			}
+		}
+		json.NewEncoder(w).Encode(data)
+		return
+	}
+	if view != "calendar" && view != "parkingTimeline" && view != "energyCharts" && view != "batteryCharts" && view != "recordsMobile" || !c.on(view) {
 		http.Error(w, "此视图已关闭", 400)
 		return
 	}
@@ -112,7 +127,7 @@ func (a *adminServer) dashboard(w http.ResponseWriter, r *http.Request, c config
 		}
 		result["parking"] = timeline
 	}
-	if a.db != nil && (view == "energyCharts" || view == "calendar") {
+	if a.db != nil && (view == "energyCharts" || view == "calendar" || view == "recordsMobile") {
 		data, err := readSamples(ctx, a.db, period, map[int]bool{id: true}, false, false)
 		if err != nil {
 			http.Error(w, "行程数据暂不可用", 400)
@@ -133,6 +148,67 @@ func (a *adminServer) dashboard(w http.ResponseWriter, r *http.Request, c config
 				d.Missing++
 			}
 		}
+		if view == "recordsMobile" {
+			prior := period.start.AddDate(0, 0, -len(days))
+			var previous, longest, paired, all, hours float64
+			var best, peak *float64
+			err = a.db.QueryRowContext(ctx, `SELECT coalesce(sum(distance) FILTER(WHERE d.start_date>=$2 AND d.start_date<$3),0),coalesce(max(distance),0),coalesce(sum(distance),0),coalesce(sum(extract(epoch from d.end_date-d.start_date))/3600,0), min((`+completedDriveEnergySQL+`)*1000/nullif(distance,0)) filter(where d.distance>=5 and (`+completedDriveEnergySQL+`)>0)
+ FROM drives d JOIN cars c ON c.id=d.car_id CROSS JOIN (SELECT coalesce((SELECT preferred_range::text FROM settings LIMIT 1),'rated') AS range_kind) b WHERE d.car_id=$1 AND d.end_date>d.start_date`, id, prior.UTC(), period.start.UTC()).Scan(&previous, &longest, &all, &hours, &best)
+			if err == nil {
+				result["previous"] = previous
+				result["longest"] = longest
+				result["totalKM"] = all
+				result["hours"] = hours
+				result["best"] = best
+			}
+			if a.db.QueryRowContext(ctx, "SELECT max(charger_power) FROM charges ch JOIN charging_processes cp ON cp.id=ch.charging_process_id WHERE cp.car_id=$1", id).Scan(&peak) == nil {
+				result["peak"] = peak
+			}
+			if c.on("footprint") && !c.on("privacy") {
+				// Compare each arrival to the first recorded departure with a known fix.
+				var city string
+				var lat, lon float64
+				if a.db.QueryRowContext(ctx, `SELECT p.latitude,p.longitude FROM drives d JOIN positions p ON p.id=d.start_position_id WHERE d.car_id=$1 AND d.end_date IS NOT NULL AND p.latitude IS NOT NULL AND p.longitude IS NOT NULL ORDER BY d.start_date LIMIT 1`, id).Scan(&lat, &lon) == nil {
+					var dist float64
+					if a.db.QueryRowContext(ctx, `SELECT a.city,6371*acos(least(1.0,greatest(-1.0,sin(radians($2::float8))*sin(radians(p.latitude))+cos(radians($2::float8))*cos(radians(p.latitude))*cos(radians(p.longitude-$3::float8))))) AS km FROM drives d JOIN positions p ON p.id=d.end_position_id JOIN addresses a ON a.id=d.end_address_id WHERE d.car_id=$1 AND a.city<>'' AND d.end_date IS NOT NULL AND p.latitude IS NOT NULL AND p.longitude IS NOT NULL ORDER BY km DESC LIMIT 1`, id, lat, lon).Scan(&city, &dist) == nil {
+						result["farthest"] = fmt.Sprintf("%s · %.0f km", city, dist)
+					}
+				}
+			}
+			var loss float64
+			for _, s := range data[id] {
+				if !s.start.Before(period.start) && s.dropKM >= .1 && s.distance.Valid {
+					paired += s.distance.Float64
+					loss += s.dropKM
+				}
+			}
+			if loss > 0 {
+				result["odometerRatio"] = 100 * paired / loss
+			}
+		}
+		if view == "energyCharts" {
+			type month struct{ KM, KWh, Drop, Paired float64 }
+			groups := map[string]*month{}
+			for _, s := range data[id] {
+				if s.start.Before(period.start) || !s.distance.Valid || s.distance.Float64 <= 0 {
+					continue
+				}
+				key := s.start.In(c.reportZone).Format("2006-01")
+				if groups[key] == nil {
+					groups[key] = &month{}
+				}
+				m := groups[key]
+				if s.energy.Valid {
+					m.KM += s.distance.Float64
+					m.KWh += s.energy.Float64
+				}
+				if s.dropKM >= .1 {
+					m.Drop += s.dropKM
+					m.Paired += s.distance.Float64
+				}
+			}
+			result["byMonth"] = groups
+		}
 		if c.on("temperature") {
 			result["temperature"] = bandsText(data[id], true)
 		}
@@ -147,6 +223,19 @@ func (a *adminServer) dashboard(w http.ResponseWriter, r *http.Request, c config
 		cutoff := minTime(time.Now().In(c.reportZone), period.end)
 		if h, e := readHealth(ctx, a.db, id, cutoff); e == nil {
 			result["battery"] = h
+			c.carIDs = map[int]bool{id: true}
+			if trends, e := readBatteryTrends(ctx, a.db, reportWindow{start: period.start, end: cutoff}, c); e == nil {
+				b := trends[id]
+				if b.capacity.Valid {
+					result["capacity"] = b.capacity.Float64
+				}
+				if b.full.Valid {
+					result["full"] = b.full.Float64
+				}
+				if b.baseline > 0 && b.earlySamples == 0 {
+					result["baseline"] = b.baseline
+				}
+			}
 			var months []string
 			for i := -11; i <= 0; i++ {
 				months = append(months, midnight(cutoff).AddDate(0, i, 1-cutoff.Day()).Format("2006-01"))

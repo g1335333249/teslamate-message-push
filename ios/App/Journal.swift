@@ -1,0 +1,305 @@
+import SwiftUI
+import MapKit
+import Charts
+
+struct JourneyPage: Decodable {
+    let rows:[Journey]
+    let total:Int
+}
+
+struct Journey: Decodable {
+    struct Level: Decodable {
+        let label,color:String
+        var tint:Color {
+            let n=Int(color.dropFirst(),radix:16) ?? 0x73808b
+            return Color(red:Double(n >> 16)/255,green:Double(n >> 8 & 255)/255,blue:Double(n & 255)/255)
+        }
+    }
+    let ID:Int
+    let Start,End,From,To,Comparison:String
+    let KM,Minutes:Double
+    let Energy,Achievement,Peak,Recovered,Idle,Price:Double?
+    let Before,After:Int?
+    let Points:[Sample]?
+    let Levels:[Level]?
+    let Spans:[[Int64]]?
+    var efficiency:Double? { KM>0 ? Energy.map {1000*$0/KM}:nil }
+    var title:String { (From.isEmpty ? "出发地":From)+" → "+(To.isEmpty ? "目的地":To) }
+}
+
+struct Journal: View {
+    @EnvironmentObject var garage:Garage
+    @State private var search=""
+    @State private var filter="全部"
+    @State private var page=0
+    @State private var refresh=0
+    private var stars:Set<Int> {garage.local("stars",Set<Int>())}
+    private var query:[String:String] {
+        var q=garage.period.query(garage.selected)
+        q["search"]=search;q["filter"]=filter;q["page"]=String(page)
+        if filter=="收藏" { q["stars"]=stars.sorted().map(String.init).joined(separator:",") }
+        return q
+    }
+    @ViewBuilder private var pageView:some View {
+        let params=query
+        Remote(key:params.descriptionForKey+String(refresh)) { client -> JourneyPage in
+            try await Task.sleep(for:.milliseconds(260))
+            return try await client.read("journal",params)
+        } content:{ data in
+            if data.rows.isEmpty {EmptyState(text:"没有匹配的行程")}
+            if data.total>8 || page>0 {
+                HStack {
+                    Button("上一页"){page-=1}.disabled(page==0)
+                    Spacer()
+                    Text("第 \(page+1) 页 · \(data.total) 段").font(.caption)
+                    Spacer()
+                    Button("下一页"){page+=1}.disabled((page+1)*8>=data.total)
+                }
+            }
+            LazyVStack(spacing:14) {
+                ForEach(data.rows,id:\.ID){ trip in
+                    NavigationLink {
+                        JourneyDetail(trip:trip,params:garage.period.query(garage.selected))
+                    } label:{
+                        JourneyCard(trip:trip,starred:stars.contains(trip.ID))
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+    }
+    var body:some View {
+        ScrollView {
+            VStack(spacing:16) {
+                HStack {
+                    NavigationLink("实时行程"){ QueryView(name:"实时行程") }
+                    Spacer()
+                    NavigationLink("足迹与导出"){ Footprints() }
+                }.buttonStyle(.bordered)
+                if !garage.enabled("mobile") {
+                    NavigationLink("查看最近行程"){ QueryView(name:"最近行程") }
+                    Text("更新服务并开启「行迹动态车况与行程详情」后可查看原生时间轴。")
+                } else {
+                    PeriodBar()
+                    Picker("筛选",selection:$filter) {
+                        ForEach(["全部","收藏","远途","高能耗"],id:\.self){Text($0)}
+                    }.pickerStyle(.segmented)
+                    if filter=="远途" || filter=="高能耗" { Text(filter=="远途" ? "50 km 及以上":"200 Wh/km 及以上").font(.caption) }
+                    if garage.period.valid && garage.selected>0 {
+                        pageView
+                    }
+                }
+            }.padding().frame(maxWidth:760).frame(maxWidth:.infinity)
+        }.background(Color.paper).navigationTitle("行程").toolbar { CarPicker() }
+            .searchable(text:$search,prompt:"出发地、目的地或日期")
+            .refreshable{refresh+=1}
+            .onChange(of:[search,filter,garage.scope,garage.period.from,garage.period.to]){ _,_ in page=0 }
+    }
+}
+
+extension Dictionary where Key==String,Value==String {
+    var descriptionForKey:String {keys.sorted().map { $0+"="+(self[$0] ?? "") }.joined(separator:"&")}
+}
+
+struct JourneyCard: View {
+    let trip:Journey
+    let starred:Bool
+    var body:some View {
+        Panel {
+            HStack {
+                Text(String(trip.Start.prefix(10))).font(.caption.bold()).foregroundStyle(.secondary)
+                Spacer()
+                if starred {Image(systemName:"star.fill").foregroundStyle(.orange)}
+                Text("\(digits(trip.KM,2)) km").font(.headline).foregroundStyle(Color.forest)
+                Image(systemName:"chevron.right").font(.caption)
+            }
+            VStack(alignment:.leading,spacing:8) {
+                Label(String(trip.Start.suffix(5))+"   "+(trip.From.isEmpty ? "出发地":trip.From),systemImage:"circle.fill")
+                Text("┊   \(digits(trip.Minutes,0)) 分钟 · \(trip.Before.map(String.init) ?? "—")% → \(trip.After.map(String.init) ?? "—")%").foregroundStyle(.secondary).font(.caption)
+                Label(String(trip.End.suffix(5))+"   "+(trip.To.isEmpty ? "目的地":trip.To),systemImage:"mappin.circle.fill")
+            }.font(.subheadline.bold()).monospacedDigit()
+            if let points=trip.Points,points.count>1 {
+                RoutePreview(points:points,cursor:points.count-1).frame(height:126).clipShape(RoundedRectangle(cornerRadius:14)).allowsHitTesting(false)
+            }
+            HStack {
+                Metric(label:"净耗电",value:digits(trip.Energy,2),unit:"kWh")
+                Metric(label:"能耗",value:digits(trip.efficiency,0),unit:"Wh/km")
+                Metric(label:"续航达成率",value:digits(trip.Achievement,2),unit:"%")
+            }
+        }
+    }
+}
+
+extension Sample {
+    var coord: CLLocationCoordinate2D { .init(latitude:p[0],longitude:p[1]) }
+}
+struct RoutePreview:View {
+    let points:[Sample]
+    let cursor:Int
+    var levels:[Journey.Level]=[]
+    var spans:[[Int64]]=[]
+    var interactive=false
+    var plan:RoutePlan?=nil
+    struct Line:Identifiable {
+        let id:Int
+        let band:Int
+        var path:[CLLocationCoordinate2D]
+    }
+    var lines:[Line] {
+        var result=[Line]()
+        var span=0
+        for i in points.indices.dropFirst() {
+            let previous=points[i-1],point=points[i]
+            while span+1<spans.count && spans[span+1][0]<=previous.t {span+=1}
+            let band=spans.isEmpty ? -1:Int(spans[span][1])
+            if point.gap==true { continue }
+            if result.isEmpty || previous.gap==true || result.last?.band != band {
+                result.append(Line(id:i,band:band,path:[previous.coord]))
+            }
+            result[result.count-1].path.append(point.coord)
+        }
+        return result
+    }
+    var body:some View {
+        Map(interactionModes:interactive ? .all:[]) {
+            ForEach(lines){ l in
+                MapPolyline(coordinates:l.path).stroke(levels.indices.contains(l.band) ? levels[l.band].tint : Color.teal,lineWidth:5)
+            }
+            if let remaining=plan?.path,remaining.count>1 {
+                MapPolyline(coordinates:remaining.map{CLLocationCoordinate2D(latitude:$0[0],longitude:$0[1])})
+                    .stroke(Color.indigo,style:StrokeStyle(lineWidth:4,dash:[8,6]))
+            }
+            if let target=plan?.destination?.point,target.count==2 {
+                Marker(plan?.name ?? "目的地",coordinate:CLLocationCoordinate2D(latitude:target[0],longitude:target[1])).tint(.purple)
+            }
+            if let first=points.first {Marker("起",coordinate:first.coord).tint(.green)}
+            if let last=points.last {Marker(interactive ? "终":"",coordinate:last.coord).tint(.orange)}
+            if points.indices.contains(cursor) {
+                Annotation("",coordinate:points[cursor].coord){
+                    Circle().fill(.blue).frame(width:16,height:16).overlay(Circle().stroke(.white,lineWidth:3)).shadow(radius:3)
+                }
+            }
+        }.mapStyle(.standard(elevation:.flat,pointsOfInterest:.excludingAll))
+    }
+}
+
+struct JourneyDetail:View {
+    let trip:Journey
+    var params:[String:String]
+    @EnvironmentObject var garage:Garage
+    @State private var url:BrowserLink?
+    @State private var error:String?
+    @State private var loading=false
+    var query:[String:String]{params.merging(["trip":String(trip.ID)]){_,b in b}}
+    var body:some View {
+        ScrollView {
+            VStack(spacing:16){
+                JourneyCard(trip:trip,starred:false)
+                Remote(key:query.descriptionForKey){client -> JourneyPage in
+                    try await client.read("journal",query)
+                } content:{ page in
+                    if let d=page.rows.first {
+                        if let points=d.Points,points.count>1 {
+                            Replay(trip:d,points:points)
+                            Button("打开交互地图 · 沿用服务端底图") { Task{await openMap()} }.disabled(loading)
+                            if let error {Text(error).font(.caption).foregroundStyle(.orange)}
+                        }
+                        Panel {
+                            SectionTitle(title:"驾驶表现")
+                            HStack {
+                                Metric(label:"均速",value:digits(d.KM*60/d.Minutes),unit:"km/h")
+                                Metric(label:"峰值",value:digits(d.Peak,0),unit:"km/h")
+                                Metric(label:"静止",value:digits(d.Idle),unit:"min")
+                            }
+                            HStack {
+                                Metric(label:"动能回收",value:digits(d.Recovered,2),unit:"kWh")
+                                Metric(label:"估算电费",value:digits(d.Price,2),unit:"元")
+                            }
+                            if !d.Comparison.isEmpty {Divider();Text(d.Comparison).font(.footnote)}
+                        }
+                        PosterShare(trip:d)
+                    }
+                }
+            }.padding().frame(maxWidth:760).frame(maxWidth:.infinity)
+        }.background(Color.paper).navigationTitle("行程详情").navigationBarTitleDisplayMode(.inline)
+            .toolbar{
+                let stars: Set<Int> = garage.local("stars",[])
+                Button("收藏",systemImage:stars.contains(trip.ID) ? "star.fill":"star"){
+                    garage.store("stars",stars.symmetricDifference([trip.ID]))
+                }
+            }.sheet(item:$url){ TripBrowser(url:$0.url).privacyShield() }
+    }
+    func openMap() async {
+        loading=true;defer{loading=false}
+        do{
+            guard let client=garage.client else{return}
+            let raw:String=try await client.read("journal",query,body:Data("{}".utf8))
+            guard let link=BrowserLink(raw) else{throw AccessError.address}
+            url=link;error=nil
+        } catch{self.error=error.localizedDescription}
+    }
+}
+
+struct Replay:View {
+    let trip:Journey
+    let points:[Sample]
+    @State var cursor=0
+    @State var metric=0
+    @State var speed=10
+    @State var playing=false
+    @State var full=false
+    var plot:some View {
+        RoutePreview(points:points,cursor:cursor,levels:trip.Levels ?? [],spans:trip.Spans ?? [],interactive:true)
+    }
+    func reading(_ p:Sample)->Double? { [p.s,p.w,p.a,p.b][metric] }
+    var controls:some View {
+        VStack(spacing:10) {
+            HStack {
+                Button(playing ? "暂停":"回放",systemImage:playing ? "pause.fill":"play.fill"){
+                    if cursor>=points.count-1 {cursor=0}
+                    playing.toggle()
+                }
+                Slider(value:Binding(get:{Double(cursor)},set:{cursor=Int($0);playing=false}),in:0...Double(points.count-1),step:1)
+                Picker("倍速",selection:$speed){ForEach([1,5,10,30,60],id:\.self){Text("\($0)×")}}
+            }
+            let point=points[cursor]
+            HStack {
+                Text(Date(timeIntervalSince1970:Double(point.t)/1000),style:.time)
+                Spacer()
+                Text(digits(reading(point))+" "+["km/h","kW","m","%"][metric]).bold()
+            }.monospacedDigit()
+        }
+    }
+    var body:some View {
+        Panel {
+            SectionTitle(title:"轨迹回放",detail:"能耗 · Wh/km")
+            plot.frame(height:260).clipShape(RoundedRectangle(cornerRadius:16))
+                .overlay(alignment:.bottomTrailing){Button("全屏",systemImage:"arrow.up.left.and.arrow.down.right"){full=true}.buttonStyle(.borderedProminent).padding()}
+            ScrollView(.horizontal,showsIndicators:false){HStack {
+                ForEach(trip.Levels ?? [],id:\.label){ level in
+                    Label {Text(level.label)} icon:{Circle().fill(level.tint).frame(width:9,height:9)}
+                }
+            }}.font(.caption2)
+            controls
+            Picker("曲线",selection:$metric){ Text("速度").tag(0);Text("功率").tag(1);Text("海拔").tag(2);Text("电量").tag(3) }.pickerStyle(.segmented)
+            Chart {
+                ForEach(points.indices,id:\.self) { i in
+                    if let value=reading(points[i]) {
+                        LineMark(x:.value("采样",i),y:.value("数值",value)).foregroundStyle(Color.forest)
+                    }
+                }
+                RuleMark(x:.value("位置",cursor)).foregroundStyle(.orange)
+            }.chartXAxis(.hidden).frame(height:145)
+                .chartXSelection(value:Binding<Int?>(get:{cursor},set:{if let i=$0,points.indices.contains(i){cursor=i;playing=false}}))
+        }
+        .fullScreenCover(isPresented:$full){VStack {plot;controls.padding()}.overlay(alignment:.topLeading){Button("完成"){full=false}.buttonStyle(.borderedProminent).padding()}.privacyShield()}
+        .task(id:playing){
+            guard playing else{return}
+            while cursor<points.count-1 && !Task.isCancelled {
+                let ms=min(2000,max(30,(points[cursor+1].t-points[cursor].t)/Int64(speed)))
+                do{try await Task.sleep(for:.milliseconds(ms))}catch{return}
+                cursor+=1
+            }
+            playing=false
+        }
+    }
+}

@@ -16,6 +16,11 @@ struct Management: View {
                     }
                 }
             }
+            Section("我的行迹") {
+                NavigationLink { VehicleCare() } label: { MenuLine(title:"车辆档案与养护",icon:"car.fill") }
+                NavigationLink { Personal() } label: { MenuLine(title:"外观与布局",icon:"paintpalette.fill") }
+                NavigationLink { AppleOptions() } label: { MenuLine(title:"小组件与通知",icon:"bell.fill") }
+            }
             Section("管理后台") {
                 NavigationLink { PreferencesView() } label: { MenuLine(title: "功能设置", icon: "switch.2") }
                 NavigationLink { QueryLibrary() } label: { MenuLine(title: "卡片预览", icon: "rectangle.stack.fill", color: .blue) }
@@ -39,7 +44,7 @@ struct Management: View {
                 Button("退出并清除密码", role: .destructive) { exiting = true }
             } footer: { Text("行迹  ·  \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")") }
         }
-        .navigationTitle("管理")
+        .navigationTitle("我的")
         .confirmationDialog("退出当前服务？", isPresented: $exiting) {
             Button("退出并清除密码", role: .destructive) { garage.signOut() }
         }

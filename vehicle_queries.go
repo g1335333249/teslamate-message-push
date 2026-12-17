@@ -120,6 +120,10 @@ func (car *vehicle) snapshot(watches *drainWatches) vehicleSnapshot {
 	if locked, ok := car.parking.sensors["locked"]; ok {
 		v.locked = &locked
 	}
+	v.sensors = map[string]bool{}
+	for k, x := range car.parking.sensors {
+		v.sensors[k] = x
+	}
 	v.issues = car.parking.issues()
 	_, doors := car.parking.sensors["doors_open"]
 	_, windows := car.parking.sensors["windows_open"]

@@ -121,8 +121,14 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cfg := a.cfg.current()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(40 * time.Second))
 	switch op {
+	case "GET /admin/api/navigation":
+		a.mobileNavigation(w, r, cfg)
+	case "POST /admin/api/apple":
+		appleRegister(w, r, cfg)
 	case "GET /admin/api/system":
 		enc.Encode(systemInfo(cfg))
+	case "GET /admin/api/journal", "POST /admin/api/journal":
+		a.journal(w, r, cfg)
 	case "GET /admin/api/dashboard":
 		a.dashboard(w, r, cfg)
 	case "GET /admin/api/atlas":
@@ -166,7 +172,11 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if len(a.cfg.carIDs) > 0 && !a.cfg.carIDs[v.id] {
 				continue
 			}
-			cars = append(cars, map[string]any{"id": v.id, "name": displayCar(v.id, v.name), "state": v.state, "offline": v.offline, "battery": v.battery, "range": v.ratedRangeKM, "km": v.odometer, "speed": v.telemetry.speed, "inside": v.telemetry.inside, "outside": v.telemetry.outside, "sentry": v.sentry, "locked": v.locked, "batteryAt": v.batteryAt.In(a.cfg.reportZone)})
+			car := map[string]any{"id": v.id, "name": displayCar(v.id, v.name), "state": v.state, "offline": v.offline, "battery": v.battery, "range": v.ratedRangeKM, "km": v.odometer, "speed": v.telemetry.speed, "inside": v.telemetry.inside, "outside": v.telemetry.outside, "sentry": v.sentry, "locked": v.locked, "batteryAt": v.batteryAt.In(a.cfg.reportZone)}
+			if cfg.on("mobile") {
+				car["live"] = mobileSnapshot(cfg, v, now)
+			}
+			cars = append(cars, car)
 		}
 		enc.Encode(map[string]any{"connected": connected, "cars": cars, "now": now, "commands": vehicleCommandsForAdmin(), "flags": featureFlags(cfg)})
 	case "GET /admin/api/week":

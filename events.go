@@ -382,7 +382,7 @@ func (t *tracker) apply(carID int, field, value string, retained bool, now time.
 			add(updateAvailable)
 			events[len(events)-1].software = tele.software
 		}
-	case "locked", "doors_open", "windows_open", "trunk_open", "frunk_open", "is_user_present",
+	case "locked", "doors_open", "windows_open", "trunk_open", "frunk_open", "is_climate_on", "is_user_present",
 		"driver_front_door_open", "driver_rear_door_open", "passenger_front_door_open", "passenger_rear_door_open",
 		"driver_front_window_open", "driver_rear_window_open", "passenger_front_window_open", "passenger_rear_window_open":
 		car.parking.apply(field, value, car.state, retained, now, t.parkingDelay)

@@ -178,6 +178,7 @@ func parseBotCommand(p *larkim.P2MessageReceiveV1, cfg config) (botCommand, bool
 }
 
 type vehicleSnapshot struct {
+	sensors        map[string]bool
 	session        parkingSession
 	id             int
 	name, state    string

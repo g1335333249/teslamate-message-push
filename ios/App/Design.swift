@@ -119,7 +119,11 @@ struct PeriodBar: View {
             Text("至").font(.caption).foregroundStyle(.secondary)
             DatePicker("至", selection: $garage.period.end, displayedComponents: .date)
             Spacer()
-            Button("本月") { garage.period = Period(today: garage.today) }.font(.footnote.bold())
+            Menu("快捷") {
+                ForEach(["今天","昨天","本周","上周","本月","上月","今年"],id:\.self) { name in
+                    Button(name){garage.period=Period.quick(name,today:garage.today)}
+                }
+            }.font(.footnote.bold())
         }
         .labelsHidden().datePickerStyle(.compact)
         .environment(\.locale, Locale(identifier: "zh_CN"))
@@ -158,7 +162,9 @@ struct Remote<Value, Content: View>: View {
             } else if let value {
                 content(value)
             } else {
-                ProgressView("正在读取…").frame(maxWidth: .infinity, minHeight: 170)
+                Panel { ForEach(0..<3,id:\.self) { i in
+                    RoundedRectangle(cornerRadius:7).fill(Color.secondary.opacity(0.12)).frame(height:i==0 ? 28:48)
+                }}.overlay(ProgressView()).accessibilityLabel("正在读取")
             }
         }
         .task(id: "\(key):\(attempt)") {

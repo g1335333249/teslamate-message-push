@@ -3,23 +3,26 @@ import Charts
 
 struct MainTabs: View {
     @EnvironmentObject var garage: Garage
-    @State private var tab = 0
+    @AppStorage("tab") private var tab = 0
     var body: some View {
         TabView(selection: $tab) {
             NavigationStack { Home() }
                 .tabItem { Label("车库", systemImage: "car.side.fill") }.tag(0)
+            NavigationStack { Journal() }.tabItem { Label("行程", systemImage:"map.fill") }.tag(4)
             NavigationStack { Insights() }
                 .tabItem { Label("数据", systemImage: "chart.xyaxis.line") }.tag(1)
             NavigationStack { Ledger() }
                 .tabItem { Label("账本", systemImage: "wallet.pass.fill") }.tag(2)
             NavigationStack { Management() }
-                .tabItem { Label("管理", systemImage: "slider.horizontal.3") }.tag(3)
+                .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }.tag(3)
         }
     }
 }
 
 struct Home: View {
     @EnvironmentObject var garage: Garage
+    @AppStorage("panels") var order = "车况,趋势,总结"
+    @AppStorage("hiddenPanels") var hidden = ""
     private var online: Bool { garage.overview?.connected == true && garage.notice == nil }
     var body: some View {
         ScrollView {
@@ -36,13 +39,24 @@ struct Home: View {
                     Label(message, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
                 }
                 if let car = garage.car {
-                    DashboardHero(car: car, connected: online)
+                    if let live=car.live {
+                        Cockpit(car:car,live:live).id(String(car.id)+car.state)
+                    } else { DashboardHero(car: car, connected: online) }
+                    let plans:[CarePlan]=garage.local("care",[])
+                    ForEach(plans.filter{!$0.done && $0.due(car.km)}) {plan in
+                        NavigationLink {VehicleCare()} label:{
+                            Label(plan.name+"已到期 · 查看养护计划",systemImage:"clock.badge.exclamationmark").foregroundStyle(.orange)
+                        }
+                    }
                     HStack(spacing: 6) {
                         Shortcut(name: "行程", icon: "point.topleft.down.to.point.bottomright.curvepath", command: "最近行程")
                         Shortcut(name: "定位", icon: "location.fill", command: "查位置")
                         Shortcut(name: "胎压", icon: "gauge.with.dots.needle.33percent", command: "查胎压")
                         Shortcut(name: "充电", icon: "bolt.fill", command: "查充电")
                     }.padding(.vertical, 3)
+                    ForEach(order.components(separatedBy:","),id:\.self) { item in
+                    if !hidden.contains(item) {
+                    if item=="车况" {
                     Panel {
                         HStack {
                             Metric(label: "累计里程", value: digits(car.km, 0), unit: "km")
@@ -59,7 +73,7 @@ struct Home: View {
                             }
                         }
                     }
-                    WeekPanel(days: garage.week)
+                    } else if item=="趋势" { WeekPanel(days:garage.week) } else {
                     Panel {
                         SectionTitle(title: "用车总结")
                         HStack {
@@ -70,6 +84,7 @@ struct Home: View {
                             }
                         }
                     }
+                    } } }
                 } else {
                     EmptyState(text: "暂无车辆，等待 MQTT 上报")
                 }
@@ -84,7 +99,13 @@ struct Home: View {
 struct Shortcut: View {
     let name, icon, command: String
     var body: some View {
-        NavigationLink { QueryView(name: command) } label: {
+        NavigationLink {
+            switch name {
+            case "行程": Journal()
+            case "胎压","定位": VehicleCare()
+            default: QueryView(name:command)
+            }
+        } label: {
             VStack(spacing: 9) {
                 Image(systemName: icon).font(.title3.weight(.medium)).frame(width: 49, height: 49)
                     .background(Color.panel, in: Circle())

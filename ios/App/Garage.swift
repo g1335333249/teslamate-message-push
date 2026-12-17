@@ -13,6 +13,7 @@ final class Garage: ObservableObject {
     @Published var locked = false
     @Published var requiresUnlock = UserDefaults.standard.bool(forKey: "unlock")
     @Published var period = Period(today: "")
+    @Published var offline: Overview?
     private var didStart = false
     private var refreshing = false
     private var authenticating = false
@@ -27,6 +28,7 @@ final class Garage: ObservableObject {
     func start() async {
         guard !didStart else { return }
         didStart = true
+        Bridge.shared.setup()
         guard saved else { return }
         if requiresUnlock {
             locked = true
@@ -36,7 +38,7 @@ final class Garage: ObservableObject {
         }
     }
 
-    private func restore() async {
+    func restore() async {
         guard saved, !address.isEmpty else { return }
         do {
             guard let password = try Keychain.read(AdminClient.endpoint(address)) else {
@@ -69,6 +71,7 @@ final class Garage: ObservableObject {
                 self.clear()
                 self.error = "登录已失效，请重新输入管理密码。"
             }
+            offline=nil
             client = service
             apply(snapshot)
             period = Period(today: today)
@@ -77,14 +80,25 @@ final class Garage: ObservableObject {
                 erase()
             }
             error = AccessError.invalidPassword.localizedDescription
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            self.error = error.localizedDescription
+            if error is URLError, saved, address == self.address, let cache = UserDefaults.standard.data(forKey:"snapshot") {
+                offline = try? JSONDecoder().decode(Overview.self,from:cache)
+            }
+        }
     }
 
     private func apply(_ snapshot: Overview) {
+        if saved {
+            let safe = snapshot.cars.map { item in var v=item;v.live=nil;return v }
+            let value = Overview(connected:false,cars:safe,now:snapshot.now,commands:[],flags:[:])
+            UserDefaults.standard.set(try? JSONEncoder().encode(value),forKey:"snapshot")
+        } else {UserDefaults.standard.removeObject(forKey:"snapshot")}
         overview = snapshot
         if !snapshot.cars.contains(where: { $0.id == selected }) {
             selected = snapshot.cars.first?.id ?? 0
         }
+        Bridge.shared.update(self)
     }
 
     func refresh(force: Bool = false) async {
@@ -120,9 +134,13 @@ final class Garage: ObservableObject {
         week = []
         lastWeek = .distantPast
         selected = id
+        Bridge.shared.update(self)
     }
 
     func erase() {
+        Bridge.shared.clear()
+        offline=nil
+        UserDefaults.standard.removeObject(forKey:"snapshot")
         UserDefaults.standard.set(false, forKey: "remember")
         client?.remember = false
         if let url = try? AdminClient.endpoint(address) {
@@ -147,7 +165,13 @@ final class Garage: ObservableObject {
         let service = client
         client = nil
         clear()
-        if let service { Task { await service.logout() } }
+        if let service { Task {
+            service.remember=false
+            if let payload=try? JSONSerialization.data(withJSONObject:["ID":Bridge.shared.installation(),"Enable":false]){
+                _=try? await service.data("apple",body:payload)
+            }
+            await service.logout()
+        } }
     }
 
     func setLock(_ flag: Bool) async {
@@ -173,6 +197,8 @@ final class Garage: ObservableObject {
 
 @main
 struct MileApp: App {
+    @UIApplicationDelegateAdaptor(MileDelegate.self) var delegate
+    @AppStorage("appearance") var theme=0
     @StateObject private var garage = Garage()
     @Environment(\.scenePhase) private var phase
 
@@ -180,7 +206,7 @@ struct MileApp: App {
         WindowGroup {
             ZStack {
                 if garage.overview != nil {
-                    MainTabs()
+                    MainTabs().id(garage.selected)
                         .task(id: garage.selected) { await garage.refreshWeek() }
                         .task(id: phase) {
                             guard phase == .active else { return }
@@ -190,14 +216,17 @@ struct MileApp: App {
                                 await garage.refresh()
                             }
                         }
+                } else if let cache=garage.offline {
+                    OfflineSnapshot(cache:cache) { Task { await garage.restore() } }
                 } else { SignIn() }
             }
+            .preferredColorScheme(theme == 0 ? nil : theme == 1 ? .light : .dark)
             .privacyShield()
             .environmentObject(garage)
             .tint(Color.forest)
             .task { await garage.start() }
             .onChange(of: phase) { _, next in
-                if next == .background && garage.requiresUnlock && garage.overview != nil {
+                if next == .background && garage.requiresUnlock && (garage.overview != nil || garage.offline != nil) {
                     garage.locked = true
                 } else if next == .active && garage.locked {
                     Task { await garage.unlock() }

@@ -31,12 +31,21 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
       - name: Build iPhone and iPad release
-        run: bash ios/ci/build.sh
+        run: bash ios/ci/build.sh Mile
       - name: Save unsigned device IPA
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: Mile-iOS-${{ github.run_number }}
           path: ios/dist/Mile-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build with widgets and watchOS
+        run: bash ios/ci/build.sh MilePlus
+      - name: Save unsigned extended IPA
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: MilePlus-iOS-${{ github.run_number }}
+          path: ios/dist/MilePlus-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
 

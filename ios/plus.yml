@@ -1,0 +1,46 @@
+include:
+  - project.yml
+targets:
+  Mile:
+    dependencies:
+      - target: MileWidgets
+        embed: true
+      - target: MileWatch
+        embed: true
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MILE_PLUS"
+        CODE_SIGN_ENTITLEMENTS: Mile.entitlements
+        INFOPLIST_KEY_NSSupportsLiveActivities: YES
+  MileWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [Shared, Widgets]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.teslamatepush.mile.widgets
+        CODE_SIGN_ENTITLEMENTS: Widgets.entitlements
+        SKIP_INSTALL: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MILE_PLUS"
+    info:
+      path: Generated/Widgets.plist
+      properties:
+        CFBundleDisplayName: 行迹
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  MileWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "10.0"
+    sources: [Watch, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.teslamatepush.mile.watchkitapp
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 行迹
+        INFOPLIST_KEY_WKApplication: YES
+        INFOPLIST_KEY_WKCompanionAppBundleIdentifier: com.teslamatepush.mile
+        ASSETCATALOG_COMPILER_APPICON_NAME: WatchIcon
