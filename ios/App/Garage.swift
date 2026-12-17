@@ -138,6 +138,7 @@ final class Garage: ObservableObject {
     }
 
     func erase() {
+        Bridge.shared.clear()
         offline=nil
         UserDefaults.standard.removeObject(forKey:"snapshot")
         UserDefaults.standard.set(false, forKey: "remember")
@@ -149,7 +150,6 @@ final class Garage: ObservableObject {
     }
 
     private func clear() {
-        Bridge.shared.clear()
         erase()
         client?.close()
         client = nil
@@ -205,7 +205,7 @@ struct MileApp: App {
         WindowGroup {
             ZStack {
                 if garage.overview != nil {
-                    MainTabs()
+                    MainTabs().id(garage.selected)
                         .task(id: garage.selected) { await garage.refreshWeek() }
                         .task(id: phase) {
                             guard phase == .active else { return }

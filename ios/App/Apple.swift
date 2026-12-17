@@ -46,6 +46,8 @@ final class QuickScene:NSObject,UIWindowSceneDelegate {
     @Published var token=""
     @Published var error=""
     var published=Date.distantPast
+    var lastScope=""
+    var registeredAt=Date.distantPast
     var latest:Data?
     var activity:Activity<DriveActivity>?
     var wantsActivity=false
@@ -100,11 +102,17 @@ final class QuickScene:NSObject,UIWindowSceneDelegate {
         let active=snapshot.connected && !car.offline
         let text=charging ? digits(live?.power)+" kW · 已充 "+digits(live?.added)+" kWh":moving ? digits(car.speed,0)+" km/h · "+digits(live?.distance)+" km":""
         let value=Status(state:active ? car.status:"历史快照",battery:(car.battery.map(String.init) ?? "—")+"%",range:digits(car.range,0)+" km",lock:car.locked.map{$0 ? "已锁":"未锁"} ?? "锁未知",sentry:car.sentry.map{$0 ? "哨兵开":"哨兵关"} ?? "",detail:text,stamp:String(snapshot.now.timestamp.suffix(11))+" 同步")
+        if lastScope != garage.scope {
+            if !lastScope.isEmpty {stop()}
+            published = .distantPast
+            lastScope=garage.scope
+        }
         if garage.local("share",false){publish(value)}else if latest != nil || Status.saved != .empty {publish(.empty)}
-        if garage.local("notifications",false),garage.enabled("applePush"),bound != garage.scope+token,!posting {
+        if garage.local("notifications",false),garage.enabled("applePush"),(bound != garage.scope+token || Date().timeIntervalSince(registeredAt)>86400),!posting {
             if token.isEmpty {UIApplication.shared.registerForRemoteNotifications()}
             else {Task{await register(garage,true)}}
         }
+        if !garage.local("notifications",false),!bound.isEmpty,!posting {Task{await register(garage,false)}}
         if let a=activity,a.attributes.mode != car.state || a.attributes.car != car.id {stop()}
         if wantsActivity && hasPlus && active && (moving || charging) {
             let content=ActivityContent(state:value,staleDate:Date().addingTimeInterval(90))
@@ -122,7 +130,7 @@ final class QuickScene:NSObject,UIWindowSceneDelegate {
         do{
             let payload=try JSONSerialization.data(withJSONObject:["Token":token,"ID":installation(),"Enable":enable,"Car":garage.selected])
             _=try await client.data("apple",body:payload)
-            bound=enable ? key:"";error=""
+            bound=enable ? key:"";error="";registeredAt=Date()
         }catch{errorMessage(error.localizedDescription)}
     }
     func installation()->String{

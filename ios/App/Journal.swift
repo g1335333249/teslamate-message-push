@@ -7,7 +7,7 @@ struct JourneyPage: Decodable {
     let total:Int
 }
 
-struct Journey: Identifiable, Decodable {
+struct Journey: Decodable {
     struct Level: Decodable {
         let label,color:String
         var tint:Color {
@@ -23,7 +23,6 @@ struct Journey: Identifiable, Decodable {
     let Points:[Sample]?
     let Levels:[Level]?
     let Spans:[[Int64]]?
-    var id:Int {ID}
     var efficiency:Double? { KM>0 ? Energy.map {1000*$0/KM}:nil }
     var title:String { (From.isEmpty ? "出发地":From)+" → "+(To.isEmpty ? "目的地":To) }
 }
@@ -40,6 +39,33 @@ struct Journal: View {
         q["search"]=search;q["filter"]=filter;q["page"]=String(page)
         if filter=="收藏" { q["stars"]=stars.sorted().map(String.init).joined(separator:",") }
         return q
+    }
+    @ViewBuilder private var pageView:some View {
+        let params=query
+        Remote(key:params.descriptionForKey+String(refresh)) { client -> JourneyPage in
+            try await Task.sleep(for:.milliseconds(260))
+            return try await client.read("journal",params)
+        } content:{ data in
+            if data.rows.isEmpty {EmptyState(text:"没有匹配的行程")}
+            if data.total>8 || page>0 {
+                HStack {
+                    Button("上一页"){page-=1}.disabled(page==0)
+                    Spacer()
+                    Text("第 \(page+1) 页 · \(data.total) 段").font(.caption)
+                    Spacer()
+                    Button("下一页"){page+=1}.disabled((page+1)*8>=data.total)
+                }
+            }
+            LazyVStack(spacing:14) {
+                ForEach(data.rows,id:\.ID){ trip in
+                    NavigationLink {
+                        JourneyDetail(trip:trip,params:garage.period.query(garage.selected))
+                    } label:{
+                        JourneyCard(trip:trip,starred:stars.contains(trip.ID))
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
     }
     var body:some View {
         ScrollView {
@@ -59,38 +85,14 @@ struct Journal: View {
                     }.pickerStyle(.segmented)
                     if filter=="远途" || filter=="高能耗" { Text(filter=="远途" ? "50 km 及以上":"200 Wh/km 及以上").font(.caption) }
                     if garage.period.valid && garage.selected>0 {
-                        let params=query
-                        Remote(key:params.descriptionForKey+String(refresh)) { client -> JourneyPage in
-                            try await Task.sleep(for:.milliseconds(260))
-                            return try await client.read("journal",params)
-                        } content:{ data in
-                            if data.rows.isEmpty {EmptyState(text:"没有匹配的行程")}
-                            if data.total>8 || page>0 {
-                                HStack {
-                                    Button("上一页"){page-=1}.disabled(page==0)
-                                    Spacer()
-                                    Text("第 \(page+1) 页 · \(data.total) 段").font(.caption)
-                                    Spacer()
-                                    Button("下一页"){page+=1}.disabled((page+1)*8>=data.total)
-                                }
-                            }
-                            LazyVStack(spacing:14) {
-                                ForEach(data.rows){ trip in
-                                    NavigationLink {
-                                        JourneyDetail(trip:trip,params:garage.period.query(garage.selected))
-                                    } label:{
-                                        JourneyCard(trip:trip,starred:stars.contains(trip.id))
-                                    }.buttonStyle(.plain)
-                                }
-                            }
-                        }
+                        pageView
                     }
                 }
             }.padding().frame(maxWidth:760).frame(maxWidth:.infinity)
         }.background(Color.paper).navigationTitle("行程").toolbar { CarPicker() }
             .searchable(text:$search,prompt:"出发地、目的地或日期")
             .refreshable{refresh+=1}
-            .onChange(of:search+filter+garage.scope+garage.period.from+garage.period.to){page=0}
+            .onChange(of:[search,filter,garage.scope,garage.period.from,garage.period.to]){ _,_ in page=0 }
     }
 }
 
@@ -179,7 +181,7 @@ struct JourneyDetail:View {
     @State private var url:BrowserLink?
     @State private var error:String?
     @State private var loading=false
-    var query:[String:String]{params.merging(["trip":String(trip.id)]){_,b in b}}
+    var query:[String:String]{params.merging(["trip":String(trip.ID)]){_,b in b}}
     var body:some View {
         ScrollView {
             VStack(spacing:16){
@@ -212,9 +214,9 @@ struct JourneyDetail:View {
             }.padding().frame(maxWidth:760).frame(maxWidth:.infinity)
         }.background(Color.paper).navigationTitle("行程详情").navigationBarTitleDisplayMode(.inline)
             .toolbar{
-                let stars:Set<Int>=garage.local("stars",[])
-                Button("收藏",systemImage:stars.contains(trip.id) ? "star.fill":"star"){
-                    garage.store("stars",stars.symmetricDifference([trip.id]))
+                let stars: Set<Int> = garage.local("stars",[])
+                Button("收藏",systemImage:stars.contains(trip.ID) ? "star.fill":"star"){
+                    garage.store("stars",stars.symmetricDifference([trip.ID]))
                 }
             }.sheet(item:$url){ TripBrowser(url:$0.url).privacyShield() }
     }

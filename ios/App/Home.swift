@@ -42,6 +42,12 @@ struct Home: View {
                     if let live=car.live {
                         Cockpit(car:car,live:live).id(String(car.id)+car.state)
                     } else { DashboardHero(car: car, connected: online) }
+                    let plans:[CarePlan]=garage.local("care",[])
+                    ForEach(plans.filter{!$0.done && $0.due(car.km)}) {plan in
+                        NavigationLink {VehicleCare()} label:{
+                            Label(plan.name+"已到期 · 查看养护计划",systemImage:"clock.badge.exclamationmark").foregroundStyle(.orange)
+                        }
+                    }
                     HStack(spacing: 6) {
                         Shortcut(name: "行程", icon: "point.topleft.down.to.point.bottomright.curvepath", command: "最近行程")
                         Shortcut(name: "定位", icon: "location.fill", command: "查位置")
