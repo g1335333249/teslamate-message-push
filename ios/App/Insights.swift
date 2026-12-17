@@ -2,6 +2,8 @@ import SwiftUI
 
 struct Insights: View {
     @EnvironmentObject var garage: Garage
+    @State var search=""
+    private var favorites:Set<String> {garage.local("favorites",Set<String>())}
     private let groups = [
         ("行程", ["最近行程","实时行程","查行程","查历史","查本轮","查旅程","查用车分析","查对比","查通勤","查排行榜"]),
         ("电池与充电", ["查电池健康","查电池","查续航","查能耗","查充电","查充电记录","最近充电","本月电费","查本年电费"]),
@@ -10,8 +12,14 @@ struct Insights: View {
     ]
     var body: some View {
         List {
+            if search.isEmpty && garage.enabled("recordsMobile") && garage.selected>0 {
+                Section { RecordsPanel().listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
+            }
+            if !favorites.isEmpty && search.isEmpty {
+                Section("常用") {ForEach(favorites.sorted(),id:\.self){name in NavigationLink(name){QueryView(name:name)}}}
+            }
             Section("数据中心") {
-                ForEach(Analysis.allCases, id: \.self) { view in
+                ForEach(Analysis.allCases.filter{search.isEmpty || $0.title.contains(search)}, id: \.self) { view in
                     NavigationLink { AnalysisScreen(view: view) } label: {
                         MenuLine(title: view.title, icon: view.icon)
                     }.disabled(!garage.enabled(view.rawValue))
@@ -22,12 +30,13 @@ struct Insights: View {
             }
             ForEach(groups.indices, id: \.self) { i in
                 Section(groups[i].0) {
-                    ForEach(groups[i].1, id: \.self) { name in
-                        NavigationLink(name) { QueryView(name: name) }
+                    ForEach(groups[i].1.filter{search.isEmpty || $0.contains(search)}, id: \.self) { name in
+                        NavigationLink(name.hasPrefix("查") ? String(name.dropFirst()):name) { QueryView(name: name) }
+                            .swipeActions {Button(favorites.contains(name) ? "移除":"收藏") {garage.store("favorites",favorites.symmetricDifference([name]))}.tint(.orange)}
                     }
                 }
             }
-        }.navigationTitle("数据").toolbar { CarPicker() }
+        }.navigationTitle("数据").searchable(text:$search,prompt:"查找用车功能 · 左滑收藏").toolbar { CarPicker() }
     }
 }
 
@@ -101,6 +110,7 @@ struct AnalysisScreen: View {
                         Metric(label: "快充占比", value: health.Added > 0 ? digits(100 * health.Fast / health.Added) : "—", unit: "%")
                     }
                     Divider()
+                    BatterySummary(data:data,added:health.Added)
                     SectionTitle(title: "估算可用容量", detail: "截至结束日 · 近 12 个月")
                     SeriesChart(numbers: health.Monthly, labels: data.months ?? [], unit: "kWh")
                 }
@@ -125,6 +135,10 @@ struct AnalysisScreen: View {
                 HStack {
                     Metric(label: "哨兵期间掉电", value: String(data.days.reduce(0) { $0 + $1.Sentry }), unit: "%")
                     Metric(label: "待机期间掉电", value: String(data.days.reduce(0) { $0 + $1.Standby }), unit: "%")
+                }
+                if let kwh=Double(garage.profile.capacity), let rate=garage.car?.live?.electric,rate>0 {
+                    let lost=Double(data.days.reduce(0){$0+$1.Sentry})*kwh/100
+                    Text("按档案容量估算哨兵掉电约 "+digits(lost,2)+" kWh · ¥"+digits(lost*rate,2)).font(.caption)
                 }
                 Text("仅计实际观测，停车按结束时间归档。").font(.caption).foregroundStyle(.secondary)
             }
@@ -178,7 +192,7 @@ struct TripCalendar: View {
                             Text(day.Drives == 0 ? "·" : digits(day.KM, 1)).font(.caption2.bold())
                         }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
                             .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(Color.forest.opacity(day.Drives == 0 ? 0.035 : 0.16), in: RoundedRectangle(cornerRadius: 9))
+                            .background(Color.forest.opacity(day.Drives == 0 ? 0.035 : min(0.6,0.12+day.KM/200)), in: RoundedRectangle(cornerRadius: 9))
                     }.disabled(day.Drives == 0)
                 }
             }

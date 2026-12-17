@@ -1,6 +1,6 @@
 import Foundation
 
-struct Overview: Decodable {
+struct Overview: Codable {
     let connected: Bool
     let cars: [Vehicle]
     let now: String
@@ -8,7 +8,8 @@ struct Overview: Decodable {
     let flags: [String: Bool]
 }
 
-struct Vehicle: Identifiable, Decodable {
+struct Vehicle: Identifiable, Codable {
+    var live: LiveState?
     let id: Int
     let name: String
     let state: String
@@ -24,7 +25,7 @@ struct Vehicle: Identifiable, Decodable {
     }
 }
 
-struct WeekDay: Decodable, Identifiable {
+struct WeekDay: Codable, Identifiable {
     let Day: String
     let KM, Energy: Double?
     let Sentry: Int
@@ -58,6 +59,7 @@ struct Dashboard: Decodable {
     struct Health: Decodable { let Added, Fast: Double; let Monthly: [Double?] }
     struct Parking: Decodable { let Start, End: String; let Minutes, On: Int; let Loss: Int? }
     struct Drain: Decodable { let At, Kind: String; let Loss: Int }
+    let previous, longest, best, peak, totalKM, hours, capacity, full, baseline, odometerRatio: Double?
     let db: Bool
     let days: [DaySummary]
     let parking: [Parking]?
@@ -70,7 +72,7 @@ struct Dashboard: Decodable {
 struct Expense: Codable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case recordID = "ID"
-        case Day, Category, Note, Session, Amount
+        case Day, Category, Note, Session, Amount, Extras, Interval, Items
     }
 
     var id: String { recordID + Category + String(Session) }
@@ -80,14 +82,28 @@ struct Expense: Codable, Identifiable {
     var Note = ""
     var Session = 0
     var Amount = 0.0
+    var Extras:Fees?
+    var Interval:Int?
+    var Items:[Expense]?
 }
 
+struct Fees:Codable {
+    let Service,Parking,Discount:Double
+    let Basis,Rate:String
+}
 struct Finance: Decodable {
+    let Fuel:Double?
+    let Monthly:[String:Double]?
+    let Rules:[Expense]?
     struct Bill: Decodable {
         let ID: Int
         let Date, Station: String
         let Added, Used, Cost, Peak: Double?
         let Manual, Home: Bool
+        let Extras:Fees?
+        let Estimate:Double?
+        let Key:String?
+        var rateKey:String { (Key ?? "").isEmpty ? "rate":"rate."+(Key ?? "") }
     }
     struct Station: Decodable {
         let Key, Name: String
@@ -186,4 +202,30 @@ struct Period: Equatable {
         return from <= to && end < (calendar.date(byAdding: .year, value: 1, to: start) ?? start)
     }
     func query(_ car: Int) -> [String: String] { ["car": String(car), "from": from, "to": to] }
+}
+
+struct Sample: Codable {
+    let p: [Double]
+    let t: Int64
+    let s, a, b, w: Double?
+    let gap: Bool?
+}
+
+extension Period {
+    static func quick(_ name:String,today:String)->Period {
+        var p=Period(today:today)
+        var c=Calendar(identifier:.gregorian);c.firstWeekday=2
+        let day=p.end
+        switch name {
+        case "今天": p.start=day
+        case "昨天": p.start=c.date(byAdding:.day,value:-1,to:day) ?? day;p.end=p.start
+        case "本周","上周":
+            p.start=c.dateInterval(of:.weekOfYear,for:day)?.start ?? day
+            if name=="上周" {p.end=c.date(byAdding:.day,value:-1,to:p.start) ?? day;p.start=c.date(byAdding:.day,value:-7,to:p.start) ?? day}
+        case "上月": p.end=c.date(byAdding:.day,value:-1,to:p.start) ?? day;p.start=c.date(byAdding:.month,value:-1,to:p.start) ?? day
+        case "今年": p.start=c.dateInterval(of:.year,for:day)?.start ?? day
+        default: break
+        }
+        return p
+    }
 }

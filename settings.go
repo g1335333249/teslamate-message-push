@@ -71,7 +71,11 @@ const fieldList = `推送与权限|FEISHU_COMMAND_HELP_ALIASES||指令别名，�
 推送与权限|routes||额外分群，每行 车辆ID/事件=群ID，可用 * 匹配
 推送与权限|access||分车权限，每行 open_id=车辆ID,车辆ID，配置后未列用户拒绝
 运维|keepDays|90|历史记录保留天数`
-const toggleList = `推送与权限|commands|1|飞书群指令
+const toggleList = `移动端|mobile|1|行迹动态车况与行程详情
+移动端|recordsMobile|1|行迹用车纪录与统计
+移动端|recurring|1|周期费用与到期提醒
+移动端|applePush|0|向已登记的 Apple 设备发送车辆通知
+推送与权限|commands|1|飞书群指令
 推送与权限|quick|0|指令卡片快捷查询（需飞书卡片回调）
 推送与权限|natural|1|自然语言与日期范围
 推送与权限|quiet|1|免打扰

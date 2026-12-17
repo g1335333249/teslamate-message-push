@@ -20,6 +20,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [Mile, MilePlus]
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -31,12 +35,12 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
       - name: Build iPhone and iPad release
-        run: bash ios/ci/build.sh
+        run: bash ios/ci/build.sh ${{ matrix.app }}
       - name: Save unsigned device IPA
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: Mile-iOS-${{ github.run_number }}
-          path: ios/dist/Mile-unsigned.ipa
+          name: ${{ matrix.app }}-iOS-${{ github.run_number }}
+          path: ios/dist/${{ matrix.app }}-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
 

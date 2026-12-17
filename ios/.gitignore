@@ -5,3 +5,5 @@ dist/
 *.mobileprovision
 *.p12
 *.ipa
+Generated/
+Watch/Assets.xcassets/

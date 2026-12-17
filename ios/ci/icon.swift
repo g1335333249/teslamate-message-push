@@ -32,3 +32,10 @@ canvas.addLine(to: CGPoint(x: 512, y: 345))
 canvas.fillPath()
 let rep = NSBitmapImageRep(cgImage: canvas.makeImage()!)
 try rep.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("Mile.png"))
+
+let watchURL = URL(fileURLWithPath: "Watch/Assets.xcassets/WatchIcon.appiconset")
+try FileManager.default.createDirectory(at: watchURL, withIntermediateDirectories: true)
+try #"{"info":{"author":"xcode","version":1}}"#.write(to: watchURL.deletingLastPathComponent().appendingPathComponent("Contents.json"),atomically:true,encoding:.utf8)
+let watchInfo = #"{"info":{"author":"xcode","version":1},"images":[{"filename":"Mile.png","idiom":"universal","platform":"watchos","size":"1024x1024"}]}"#
+try watchInfo.write(to:watchURL.appendingPathComponent("Contents.json"),atomically:true,encoding:.utf8)
+try FileManager.default.copyItem(at:directory.appendingPathComponent("Mile.png"),to:watchURL.appendingPathComponent("Mile.png"))

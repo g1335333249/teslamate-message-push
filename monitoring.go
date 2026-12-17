@@ -59,7 +59,7 @@ type parkedReading struct {
 
 type trendReading struct {
 	At          time.Time
-	Bars        [4]float64
+	Bars, Raw   [4]float64
 	Hours, Loss float64
 }
 
@@ -165,6 +165,7 @@ func (w *localWatch) check(ctx context.Context, db *sql.DB, c config, v vehicleS
 		}
 		if ok {
 			w.lastTire = now
+			row.Raw = row.Bars
 			for i, val := range row.Bars {
 				row.Bars[i] = val - (sum-val)/3
 			}
@@ -248,6 +249,7 @@ func runAnalysis(ctx context.Context, base config, db *sql.DB, snapshots func() 
 	defer timer.Stop()
 	watches := map[int]*localWatch{}
 	var last time.Time
+	var lastDue string
 	for {
 		select {
 		case <-ctx.Done():
@@ -269,6 +271,20 @@ func runAnalysis(ctx context.Context, base config, db *sql.DB, snapshots func() 
 		case <-timer.C:
 			c := base.current()
 			now := time.Now().In(c.reportZone)
+			if c.on("recurring") && c.on("ledger") && lastDue != now.Format(time.DateOnly) {
+				rules, err := extras[expense](c.store, "rule/")
+				if err == nil {
+					lastDue = now.Format(time.DateOnly)
+					for _, rule := range rules {
+						if len(c.carIDs) == 0 || c.carIDs[rule.Car] {
+							if err := postDue(c, rule.Car, midnight(now)); err != nil {
+								log.Printf("recurring: %v", err)
+								lastDue = ""
+							}
+						}
+					}
+				}
+			}
 			cars, connected := snapshots()
 			if !connected {
 				clear(watches)

@@ -3,6 +3,7 @@ import SwiftUI
 struct Ledger: View {
     @EnvironmentObject var garage: Garage
     @State private var section = 0
+    @State private var batch=false
     @State private var result: Finance?
     @State private var message: String?
     @State private var loading = false
@@ -21,6 +22,19 @@ struct Ledger: View {
                     Text("收支").tag(0); Text("充电").tag(1); Text("充电站").tag(2)
                 }.pickerStyle(.segmented)
             }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            if section==0, garage.enabled("recurring"), garage.enabled("ledger"),garage.selected>0 {
+                Section("周期费用") {
+                    Button("添加月付或年付") { editing=Expense(Day:garage.today,Category:"停车",Interval:1) }
+                    ForEach(result?.Rules ?? []) { rule in
+                        LabeledContent(rule.Category+" · "+rule.Note,value:"¥"+digits(rule.Amount,2))
+                        HStack {
+                            Text("下次入账 "+rule.Day).font(.caption)
+                            Spacer()
+                            Button("停止",role:.destructive){deleting=rule}
+                        }
+                    }
+                }
+            }
             if let message {
                 Section {
                     Text(message).foregroundStyle(.orange)
@@ -55,9 +69,14 @@ struct Ledger: View {
                 await save(updated)
             }.privacyShield()
         }
-        .confirmationDialog("删除这条本地记录？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
+        .sheet(isPresented:$batch){
+            BatchBills(rows:(result?.Bills ?? []).filter{$0.Cost==nil}){items in
+                await save(Expense(Day:garage.today,Category:"批量",Items:items));batch=false
+            }.privacyShield()
+        }
+        .confirmationDialog("删除记录或停止后续入账？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
             Button("删除", role: .destructive) {
-                Task { await save(Expense(recordID: item.recordID, Day: garage.period.to, Category: "删除")) }
+                Task { await save(Expense(recordID: item.recordID, Day: garage.period.to, Category: (item.Interval ?? 0)>0 ? "停止周期":"删除")) }
             }
         }
     }
@@ -86,6 +105,7 @@ struct Ledger: View {
                 Button("设置年度预算") { editing = Expense(Day: garage.period.to, Category: "预算", Amount: data.Budget) }
             }
         }
+        Spending(data:data)
         Section("费用分布") {
             ForEach(data.Categories.keys.sorted(), id: \.self) { category in
                 LabeledContent(category, value: "¥\(digits(data.Categories[category], 2))")
@@ -114,6 +134,9 @@ struct Ledger: View {
     }
 
     @ViewBuilder private func bills(_ rows: [Finance.Bill]) -> some View {
+        if garage.enabled("ledger") && rows.contains(where:{$0.Cost==nil}) && garage.enabled("mobile") {
+            Button("批量补录未记账电费",systemImage:"checklist"){batch=true}
+        }
         if rows.isEmpty { EmptyState() }
         ForEach(rows, id: \.ID) { bill in
             Section {
@@ -123,6 +146,7 @@ struct Ledger: View {
                     Metric(label: "用电", value: digits(bill.Used, 2), unit: "kWh")
                     Metric(label: "峰值", value: digits(bill.Peak), unit: "kW")
                 }
+                BillInfo(bill:bill)
                 if garage.enabled("chargeCharts") {
                     NavigationLink("功率曲线") {
                         ChargePlot(query: query, bill: bill)
@@ -130,6 +154,7 @@ struct Ledger: View {
                 }
                 if garage.enabled("ledger") {
                     if bill.Manual {
+                        Button("编辑补录"){editing=Expense(Day:String(bill.Date.prefix(10)),Category:"充电",Session:bill.ID,Amount:bill.Cost ?? 0,Extras:bill.Extras)}
                         Button("撤销补录", role: .destructive) {
                             deleting = Expense(recordID: "charge-\(bill.ID)", Day: garage.period.to, Category: "删除")
                         }
@@ -207,6 +232,10 @@ struct ExpenseEditor: View {
     @State var entry: Expense
     let bill: Finance.Bill?
     let save: (Expense) async -> Void
+    @EnvironmentObject var garage:Garage
+    @State private var service=""
+    @State private var parking=""
+    @State private var discount=""
     @State private var byRate = false
     @State private var rate = ""
     @State private var useAdded = false
@@ -214,7 +243,12 @@ struct ExpenseEditor: View {
     @State private var date = Date()
     @State private var saving = false
     @Environment(\.dismiss) private var dismiss
-    private var number: Double? {
+    private func fee(_ value:String)->Double? { value.isEmpty ? 0:ChargeCost.total(value) }
+    private var number:Double? {
+        guard let base,let a=fee(service),let b=fee(parking),let c=fee(discount) else{return nil}
+        return ((base+a+b-c)*100).rounded()/100
+    }
+    private var base: Double? {
         if entry.Session == 0 { return Double(amount.replacingOccurrences(of: ",", with: ".")) }
         guard let bill else { return nil }
         if byRate {
@@ -258,6 +292,15 @@ struct ExpenseEditor: View {
                 Text(byRate ? "请检查单价和合计金额，单价最多 6 位小数。" : "请填写非负金额，最多 2 位小数。")
                     .font(.footnote).foregroundStyle(.orange)
             }
+            if let estimate=bill.Estimate {
+                Button("采用家充分时估算 ¥"+digits(estimate,2)){byRate=false;amount=digits(estimate,2)}
+            }
+            if garage.enabled("mobile") {
+                TextField("服务费（元，可选）",text:$service).keyboardType(.decimalPad)
+                TextField("停车费（元，可选）",text:$parking).keyboardType(.decimalPad)
+                TextField("优惠金额（元，可选）",text:$discount).keyboardType(.decimalPad)
+                Text("合计 = 电费 + 服务费 + 停车费 − 优惠。填写实付总金额时请留空附加项。").font(.caption).foregroundStyle(.secondary)
+            }
             LabeledContent("入账合计") {
                 Text(number.map { "¥" + digits($0, 2) } ?? "—")
                     .font(.title2.bold()).monospacedDigit().foregroundStyle(.tint)
@@ -269,8 +312,12 @@ struct ExpenseEditor: View {
         NavigationStack {
             Form {
                 if entry.Session == 0 {
+                    if entry.Interval != nil {
+                        Picker("周期",selection:$entry.Interval){Text("每月").tag(Optional(1));Text("每年").tag(Optional(12))}
+                        Text("从所选日期开始自动入账，请选今天或以后。月底没有对应日期时取当月最后一天。").font(.caption)
+                    }
                     Picker("分类", selection: $entry.Category) {
-                        ForEach(["停车","保险","洗车","高速","保养","其他","预算"], id: \.self) { Text($0) }
+                        ForEach(["停车","保险","洗车","高速","保养","车贷","其他"]+(entry.Interval==nil ? ["预算"]:[]), id: \.self) { Text($0) }
                     }
                     DatePicker("日期", selection: $date, displayedComponents: .date)
                     TextField("说明（可选）", text: $entry.Note)
@@ -289,6 +336,12 @@ struct ExpenseEditor: View {
                         guard let number else { return }
                         entry.Day = Period.formatter().string(from: date)
                         entry.Amount = number
+                        if let bill,entry.Session>0 {
+                            let raw=byRate ? rate.trimmingCharacters(in:.whitespaces).replacingOccurrences(of:",",with:"."):""
+                            let basis=byRate ? (useAdded || (bill.Used ?? 0)<=0 ? "Added":"Used"):""
+                            entry.Extras=Fees(Service:fee(service) ?? 0,Parking:fee(parking) ?? 0,Discount:fee(discount) ?? 0,Basis:basis,Rate:raw)
+                            if byRate {garage.store("rate",raw);garage.store(bill.rateKey,raw)}
+                        }
                         saving = true
                         Task { await save(entry); saving = false }
                     }.disabled(number == nil || !(0..<1e9).contains(number ?? -1))
@@ -298,7 +351,14 @@ struct ExpenseEditor: View {
         .interactiveDismissDisabled(saving)
         .onAppear {
             date = Period.formatter().date(from: entry.Day) ?? Date()
-            if entry.Amount > 0 { amount = digits(entry.Amount, 2) }
+            if let bill,entry.Session>0 {
+                rate=garage.local(bill.rateKey,garage.local("rate",""))
+                if let f=entry.Extras {
+                    amount=digits(entry.Amount-f.Service-f.Parking+f.Discount,2)
+                    if !f.Rate.isEmpty { rate=f.Rate;byRate=true;useAdded=f.Basis=="Added" }
+                    service=digits(f.Service,2);parking=digits(f.Parking,2);discount=digits(f.Discount,2)
+                } else if bill.Manual {amount=digits(entry.Amount,2)}
+            } else if entry.Amount>0 {amount=digits(entry.Amount,2)}
         }
     }
 }

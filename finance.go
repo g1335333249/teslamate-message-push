@@ -16,7 +16,15 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+type adjustments struct {
+	Service, Parking, Discount float64
+	Basis                      string
+	Rate                       string
+}
 type expense struct {
+	Extras                  *adjustments `json:",omitempty"`
+	Interval                int          `json:",omitempty"`
+	Items                   []expense    `json:",omitempty"`
 	ID, Day, Category, Note string
 	Car, Session            int
 	Amount                  float64
@@ -31,6 +39,9 @@ type station struct {
 }
 
 type bill struct {
+	Extras                  *adjustments
+	Estimate                *float64
+	Key                     string
 	ID                      int
 	Date, Station           string
 	Added, Used, Cost, Peak *float64
@@ -39,6 +50,9 @@ type bill struct {
 }
 
 type finance struct {
+	Rules                                                                         []expense
+	Fuel                                                                          *float64
+	Monthly                                                                       map[string]float64
 	Expenses                                                                      []expense
 	Bills                                                                         []bill
 	Stations                                                                      []station
@@ -56,8 +70,15 @@ func removeExtra(s *usageStore, key string) error {
 
 func editExpense(ctx context.Context, db *sql.DB, c config, id int, r *http.Request) error {
 	var e expense
-	if json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8192)).Decode(&e) != nil || len(e.Note) > 300 || len(e.ID) > 120 || strings.Contains(e.ID, "/") {
+	if json.NewDecoder(http.MaxBytesReader(nil, r.Body, 32768)).Decode(&e) != nil || len(e.Note) > 300 || len(e.ID) > 120 || strings.Contains(e.ID, "/") {
 		return fmt.Errorf("记录格式错误")
+	}
+	if e.Category == "批量" {
+		return batchCharges(ctx, db, c, id, e.Items)
+	}
+	e.Items = nil
+	if e.Extras != nil && (e.Category != "充电" || !e.Extras.valid()) {
+		return fmt.Errorf("费用明细无效")
 	}
 	e.Car = id
 	prefix := carPrefix("expense", id)
@@ -73,6 +94,9 @@ func editExpense(ctx context.Context, db *sql.DB, c config, id int, r *http.Requ
 	}
 	if !c.on("ledger") {
 		return fmt.Errorf("账本未开启")
+	}
+	if e.Category == "停止周期" && e.ID != "" {
+		return removeExtra(c.store, carPrefix("rule", id)+e.ID)
 	}
 	if e.Category == "删除" && e.ID != "" {
 		return removeExtra(c.store, prefix+e.ID)
@@ -97,7 +121,14 @@ func editExpense(ctx context.Context, db *sql.DB, c config, id int, r *http.Requ
 		}
 		e.ID = fmt.Sprintf("charge-%d", e.Session)
 		e.Day = end.In(c.reportZone).Format(time.DateOnly)
-	case "保险", "停车", "洗车", "高速", "保养", "其他":
+	case "保险", "停车", "洗车", "高速", "保养", "车贷", "其他":
+		if e.Interval != 0 {
+			if !c.on("recurring") || (e.Interval != 1 && e.Interval != 12) || e.Amount <= 0 || day.Before(midnight(time.Now().In(c.reportZone))) {
+				return fmt.Errorf("周期费用需从今天或以后开始")
+			}
+			e.Session = day.Day()
+			return putExtra(c.store, carPrefix("rule", id)+e.ID, e)
+		}
 		e.Session = 0
 	default:
 		return fmt.Errorf("费用类别无效")
@@ -107,7 +138,13 @@ func editExpense(ctx context.Context, db *sql.DB, c config, id int, r *http.Requ
 
 func getFinance(ctx context.Context, db *sql.DB, c config, id int, w reportWindow) (finance, error) {
 	defer timedQuery(time.Now())
-	f := finance{Categories: map[string]float64{}}
+	f := finance{Categories: map[string]float64{}, Monthly: map[string]float64{}}
+	if c.on("ledger") && c.on("recurring") {
+		if err := postDue(c, id, midnight(time.Now().In(c.reportZone))); err != nil {
+			return f, err
+		}
+		f.Rules, _ = extras[expense](c.store, carPrefix("rule", id))
+	}
 	all, err := extras[expense](c.store, carPrefix("expense", id))
 	if err != nil {
 		return f, err
@@ -130,6 +167,7 @@ func getFinance(ctx context.Context, db *sql.DB, c config, id int, w reportWindo
 			if !d.Before(w.start) && d.Before(w.end) {
 				f.Expenses = append(f.Expenses, e)
 				f.Other += e.Amount
+				f.Monthly[e.Day[:7]] += e.Amount
 				f.Categories[e.Category] += e.Amount
 			}
 			if d.Year() == year {
@@ -168,6 +206,7 @@ func getFinance(ctx context.Context, db *sql.DB, c config, id int, w reportWindo
 		if e, ok := manual[b.ID]; ok && b.Cost == nil {
 			b.Cost = &e.Amount
 			b.Manual = true
+			b.Extras = e.Extras
 		}
 		if b.Cost != nil {
 			f.AllTotal += *b.Cost
@@ -182,6 +221,7 @@ func getFinance(ctx context.Context, db *sql.DB, c config, id int, w reportWindo
 		}
 		if b.Cost != nil {
 			f.Electric += *b.Cost
+			f.Monthly[b.Date[:7]] += *b.Cost
 		} else {
 			f.Missing++
 		}
@@ -193,6 +233,18 @@ func getFinance(ctx context.Context, db *sql.DB, c config, id int, w reportWindo
 	}
 	if err = rows.Err(); err != nil {
 		return f, err
+	}
+	if c.on("ledger") && c.on("tariff") && f.Missing > 0 && len(c.tariff) > 0 {
+		cc := c
+		cc.carIDs = map[int]bool{id: true}
+		amounts := map[int]float64{}
+		if _, e := homeCosts(ctx, db, cc, reportWindow{start: w.start.Add(-time.Second), end: w.end}, amounts); e == nil {
+			for i, b := range f.Bills {
+				if amount, ok := amounts[b.ID]; ok && b.Cost == nil {
+					f.Bills[i].Estimate = &amount
+				}
+			}
+		}
 	}
 	if !c.on("privacy") {
 		loadDrivePlaceNames(ctx, db, places)
@@ -219,6 +271,7 @@ func getFinance(ctx context.Context, db *sql.DB, c config, id int, w reportWindo
 		if key == "" || !c.on("stations") || c.on("privacy") {
 			continue
 		}
+		b.Key = key
 		if buckets[key] == nil {
 			buckets[key] = &station{Key: key, Name: b.Station}
 		}
@@ -255,6 +308,10 @@ func getFinance(ctx context.Context, db *sql.DB, c config, id int, w reportWindo
 	})
 	f.Total = f.Electric + f.Other
 	f.Categories["充电"] = f.Electric
+	if c.prices.fuel > 0 && c.prices.liters > 0 && f.Missing == 0 && f.KM > 0 {
+		v := f.KM*c.prices.fuel*c.prices.liters/100 - f.Electric
+		f.Fuel = &v
+	}
 	if c.on("totalCost") {
 		if f.KM > 0 {
 			f.Summary = append(f.Summary, fmt.Sprintf("百公里已记充电费 %.2f 元 · 综合支出 %.2f 元/百公里", 100*f.Electric/f.KM, 100*f.Total/f.KM))

@@ -206,7 +206,7 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 	fields := append([]string(nil), vehicleTopics...)
 	fields = append(fields, chargeTopics...)
 	fields = append(fields, tripTopics...)
-	fields = append(fields, "time_to_full_charge", "charger_voltage", "charger_actual_current", "charger_power", "healthy", "version", "update_version", "download_perc", "install_perc", "inside_temp", "outside_temp", "odometer", "speed", "geofence", activeRouteTopic, "is_user_present", "sentry_mode", "heading", "elevation")
+	fields = append(fields, "time_to_full_charge", "charger_voltage", "charger_actual_current", "charger_power", "healthy", "version", "update_version", "download_perc", "install_perc", "is_climate_on", "inside_temp", "outside_temp", "odometer", "speed", "geofence", activeRouteTopic, "is_user_present", "sentry_mode", "heading", "elevation")
 	for _, sensor := range parkingSensors {
 		fields = append(fields, sensor.topic)
 	}

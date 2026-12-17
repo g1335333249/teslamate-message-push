@@ -180,6 +180,7 @@ func (q *eventOutbox) deliver(ctx context.Context, key []byte, n *queuedNotifica
 		n.skipped = true
 		return false, nil
 	}
+	sendApple(ctx, cfg, *n)
 	if n.Card == nil {
 		if db != nil && item.tripMetrics != nil {
 			queryCtx, cancel := context.WithTimeout(ctx, 6*time.Second)

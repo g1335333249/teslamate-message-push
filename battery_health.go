@@ -96,6 +96,9 @@ type estimateTotal struct {
 }
 
 func estimatedHomeCosts(ctx context.Context, db *sql.DB, cfg config, w reportWindow) (map[int]estimateTotal, error) {
+	return homeCosts(ctx, db, cfg, w, nil)
+}
+func homeCosts(ctx context.Context, db *sql.DB, cfg config, w reportWindow, amounts map[int]float64) (map[int]estimateTotal, error) {
 	out := map[int]estimateTotal{}
 	if len(cfg.tariff) == 0 || len(cfg.homeChargingIDs) == 0 {
 		return out, nil
@@ -117,6 +120,9 @@ func estimatedHomeCosts(ctx context.Context, db *sql.DB, cfg config, w reportWin
 		}
 		value, ok := tariffAmount(profileCharge(samples, cfg.tariff, w.end.Location()), session.added, session.used)
 		if ok {
+			if amounts != nil {
+				amounts[id] = value
+			}
 			total := out[car]
 			total.sessions++
 			total.amount += value * float64(minTime(session.end, w.end).Sub(laterTime(session.start, w.start))) / float64(session.duration)
