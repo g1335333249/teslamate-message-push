@@ -24,7 +24,9 @@ struct Journey: Decodable {
     let Levels:[Level]?
     let Spans:[[Int64]]?
     var efficiency:Double? { KM>0 ? Energy.map {1000*$0/KM}:nil }
-    var title:String { (From.isEmpty ? "出发地":From)+" → "+(To.isEmpty ? "目的地":To) }
+    var originLabel: String { From.isEmpty ? "起点地址暂不可用" : From }
+    var destinationLabel: String { To.isEmpty ? "终点地址暂不可用" : To }
+    var title:String { originLabel + " → " + destinationLabel }
 }
 
 struct Journal: View {
@@ -101,8 +103,10 @@ extension Dictionary where Key==String,Value==String {
 }
 
 struct JourneyCard: View {
+    @EnvironmentObject private var garage: Garage
     let trip:Journey
     let starred:Bool
+    var preview = true
     var body:some View {
         Panel {
             HStack {
@@ -113,11 +117,11 @@ struct JourneyCard: View {
                 Image(systemName:"chevron.right").font(.caption)
             }
             VStack(alignment:.leading,spacing:8) {
-                Label(String(trip.Start.suffix(5))+"   "+(trip.From.isEmpty ? "出发地":trip.From),systemImage:"circle.fill")
+                stopRow(trip.Start, trip.originLabel, icon: "circle.fill", color: .green)
                 Text("┊   \(digits(trip.Minutes,0)) 分钟 · \(trip.Before.map(String.init) ?? "—")% → \(trip.After.map(String.init) ?? "—")%").foregroundStyle(.secondary).font(.caption)
-                Label(String(trip.End.suffix(5))+"   "+(trip.To.isEmpty ? "目的地":trip.To),systemImage:"mappin.circle.fill")
+                stopRow(trip.End, trip.destinationLabel, icon: "mappin.circle.fill", color: .orange)
             }.font(.subheadline.bold()).monospacedDigit()
-            if let points=trip.Points,points.count>1 {
+            if preview,let points=trip.Points,points.count>1 {
                 RoutePreview(points:points,cursor:points.count-1).frame(height:126).clipShape(RoundedRectangle(cornerRadius:14)).allowsHitTesting(false)
             }
             HStack {
@@ -127,12 +131,19 @@ struct JourneyCard: View {
             }
         }
     }
+
+    private func stopRow(_ time: String, _ place: String, icon: String, color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: icon).foregroundStyle(color).frame(width: 16)
+            Text(String(time.suffix(5))).fixedSize()
+            Text(garage.enabled("privacy") ? "已隐藏地点" : place)
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }
 
-extension Sample {
-    var coord: CLLocationCoordinate2D { .init(latitude:p[0],longitude:p[1]) }
-}
 struct RoutePreview:View {
+    @AppStorage(MapCoordinates.preference) private var correctMap = MapCoordinates.defaultCorrection
     let points:[Sample]
     let cursor:Int
     var levels:[Journey.Level]=[]
@@ -144,41 +155,49 @@ struct RoutePreview:View {
         let band:Int
         var path:[CLLocationCoordinate2D]
     }
-    var lines:[Line] {
-        var result=[Line]()
-        var span=0
+    func lines(_ coordinates: [CLLocationCoordinate2D?]) -> [Line] {
+        var result = [Line]()
+        var span = 0
+        var newLine = true
         for i in points.indices.dropFirst() {
-            let previous=points[i-1],point=points[i]
-            while span+1<spans.count && spans[span+1][0]<=previous.t {span+=1}
-            let band=spans.isEmpty ? -1:Int(spans[span][1])
-            if point.gap==true { continue }
-            if result.isEmpty || previous.gap==true || result.last?.band != band {
-                result.append(Line(id:i,band:band,path:[previous.coord]))
+            let previous = points[i-1]
+            while span+1 < spans.count && spans[span+1][0] <= previous.t { span += 1 }
+            let band = spans.isEmpty ? -1 : Int(spans[span][1])
+            guard points[i].gap != true, let from = coordinates[i-1], let to = coordinates[i] else {
+                newLine = true
+                continue
             }
-            result[result.count-1].path.append(point.coord)
+            if newLine || result.last?.band != band {
+                result.append(Line(id: i, band: band, path: [from]))
+                newLine = false
+            }
+            result[result.count-1].path.append(to)
         }
         return result
     }
     var body:some View {
+        let map = MapCoordinates(correct: correctMap)
+        let coordinates = points.map { map.point($0.p) }
+        let remaining = (plan?.path ?? []).compactMap(map.point)
         Map(interactionModes:interactive ? .all:[]) {
-            ForEach(lines){ l in
+            ForEach(lines(coordinates)){ l in
                 MapPolyline(coordinates:l.path).stroke(levels.indices.contains(l.band) ? levels[l.band].tint : Color.teal,lineWidth:5)
             }
-            if let remaining=plan?.path,remaining.count>1 {
-                MapPolyline(coordinates:remaining.map{CLLocationCoordinate2D(latitude:$0[0],longitude:$0[1])})
+            if remaining.count > 1 {
+                MapPolyline(coordinates: remaining)
                     .stroke(Color.indigo,style:StrokeStyle(lineWidth:4,dash:[8,6]))
             }
-            if let target=plan?.destination?.point,target.count==2 {
-                Marker(plan?.name ?? "目的地",coordinate:CLLocationCoordinate2D(latitude:target[0],longitude:target[1])).tint(.purple)
+            if let target = plan?.destination?.point, let destination = map.point(target) {
+                Marker(plan?.name ?? "目的地",coordinate:destination).tint(.purple)
             }
-            if let first=points.first {Marker("起",coordinate:first.coord).tint(.green)}
-            if let last=points.last {Marker(interactive ? "终":"",coordinate:last.coord).tint(.orange)}
-            if points.indices.contains(cursor) {
-                Annotation("",coordinate:points[cursor].coord){
+            if let first = coordinates.first ?? nil {Marker("起",coordinate:first).tint(.green)}
+            if let last = coordinates.last ?? nil {Marker(interactive ? "终":"",coordinate:last).tint(.orange)}
+            if coordinates.indices.contains(cursor), let current = coordinates[cursor] {
+                Annotation("",coordinate:current){
                     Circle().fill(.blue).frame(width:16,height:16).overlay(Circle().stroke(.white,lineWidth:3)).shadow(radius:3)
                 }
             }
-        }.mapStyle(.standard(elevation:.flat,pointsOfInterest:.excludingAll))
+        }.mapStyle(.standard(elevation:.flat,pointsOfInterest:.excludingAll)).id(correctMap)
     }
 }
 
@@ -193,11 +212,11 @@ struct JourneyDetail:View {
     var body:some View {
         ScrollView {
             VStack(spacing:16){
-                JourneyCard(trip:trip,starred:false)
                 Remote(key:query.descriptionForKey){client -> JourneyPage in
                     try await client.read("journal",query)
                 } content:{ page in
                     if let d=page.rows.first {
+                        JourneyCard(trip:d,starred:false,preview:false)
                         if let points=d.Points,points.count>1 {
                             Replay(trip:d,points:points)
                             Button("打开交互地图 · 沿用服务端底图") { Task{await openMap()} }.disabled(loading)

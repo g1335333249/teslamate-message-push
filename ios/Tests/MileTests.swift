@@ -2,6 +2,31 @@ import XCTest
 @testable import Mile
 
 final class MileTests: XCTestCase {
+    @MainActor func testMapProjectionOnlyAtDisplay() throws {
+        let beijing = [39.916527, 116.397128]
+        let map = MapCoordinates(correct: true)
+        // Reference from the server's gcj02 transform, in latitude/longitude order.
+        let displayed = try XCTUnwrap(map.point(beijing))
+        XCTAssertEqual(displayed.latitude, 39.917930749, accuracy: 0.0000001)
+        XCTAssertEqual(displayed.longitude, 116.403372494, accuracy: 0.0000001)
+        let raw = try XCTUnwrap(MapCoordinates(correct: false).point(beijing))
+        XCTAssertEqual(raw.latitude, beijing[0])
+        XCTAssertEqual(raw.longitude, beijing[1])
+        for p in [[51.5, -0.1], [22.28, 114.16], [25.04, 121.56], [35.68, 139.69]] {
+            let overseas = try XCTUnwrap(map.point(p))
+            XCTAssertEqual(overseas.latitude, p[0])
+            XCTAssertEqual(overseas.longitude, p[1])
+        }
+        XCTAssertNil(map.point([]))
+        XCTAssertNil(map.point([116, 39]))
+        let points = [Atlas.Point(p: beijing, gap: nil), Atlas.Point(p: [39.92, 116.4], gap: nil)]
+        let trips = [Atlas.Trip(ID: 1, Date: "", KM: 1, Points: points)]
+        let first = try XCTUnwrap(RouteAtlas.segments(trips, map: map).first?.points.first)
+        XCTAssertEqual(first.longitude, displayed.longitude)
+        XCTAssertTrue(RouteAtlas.density(trips, map: map).contains { $0.point.latitude == displayed.latitude })
+        XCTAssertEqual(points.first?.p, beijing)
+    }
+
     func testTireHistorySurvivesRefreshAndIgnoresStaleResponses() throws {
         var state = TireHistory()
         let row = TireSample(At: "2026-12-17T08:00:00+08:00", Raw: [2.5, 2.6, 2.7, 2.8])

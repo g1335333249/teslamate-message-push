@@ -18,6 +18,7 @@ struct CarePlan:Identifiable,Codable {
 }
 
 struct VehicleCare:View {
+    @AppStorage(MapCoordinates.preference) private var correctMap = MapCoordinates.defaultCorrection
     @EnvironmentObject var garage:Garage
     @State var profile=VehicleProfile()
     @State var draft:CarePlan?
@@ -79,9 +80,13 @@ struct VehicleCare:View {
             }
             Section("停车助手"){
                 let live=garage.car?.live
-                if garage.car?.state != "driving",let p=live?.fix,p.count==2 {
-                    let coord=CLLocationCoordinate2D(latitude:p[0],longitude:p[1])
-                    Map { Marker("最后上报",coordinate:coord) }.frame(height:172)
+                if garage.car?.state != "driving", let p = live?.fix,
+                   let coord = MapCoordinates(correct: correctMap).point(p) {
+                    Map(initialPosition: .region(MKCoordinateRegion(center: coord, latitudinalMeters: 420, longitudinalMeters: 420))) {
+                        Marker("最后上报", coordinate: coord)
+                    }
+                    .id([coord.latitude, coord.longitude])
+                    .frame(height: 172)
                     Text((live?.place ?? "")+" · "+(live?.fixAt?.timestamp ?? "定位时间未知")).font(.caption)
                     Button("步行导航到车辆"){
                         let car=MKMapItem(placemark:MKPlacemark(coordinate:coord))

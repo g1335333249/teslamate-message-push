@@ -133,9 +133,17 @@ func loadDrivePlaceNames(ctx context.Context, db *sql.DB, drives []historicalDri
 	}
 	fences := readDrivePlaceNames(ctx, db, fenceIDs, `SELECT id, coalesce(name, '') FROM geofences WHERE id = ANY($1::int[])`)
 	addresses := readDrivePlaceNames(ctx, db, addressIDs, `
-SELECT id, concat_ws(', ', coalesce(nullif(trim(name), ''), nullif(concat_ws(' ', road, house_number), '')),
-                          coalesce(nullif(trim(city), ''), nullif(trim(neighbourhood), '')))
-FROM addresses WHERE id = ANY($1::int[])`)
+SELECT id, coalesce(
+    CASE WHEN poi IS NOT NULL OR street IS NOT NULL THEN concat_ws(', ', poi, street, area, city) END,
+    nullif(trim(place->>'display_name'), ''),
+    CASE WHEN area IS NOT NULL THEN concat_ws(', ', area, city) END, '')
+FROM (
+    SELECT id, nullif(trim(name), '') AS poi,
+           nullif(trim(concat_ws(' ', road, house_number)), '') AS street,
+           coalesce(nullif(trim(to_jsonb(a)->>'neighbourhood'), ''), nullif(trim(to_jsonb(a)->>'suburb'), '')) AS area,
+           nullif(trim(city), '') AS city, to_jsonb(a) AS place
+    FROM addresses a WHERE id = ANY($1::int[])
+) AS stops`)
 	for i := range drives {
 		d := &drives[i]
 		d.origin = fences[d.startGeofence.Int64]

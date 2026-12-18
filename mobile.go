@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -65,22 +66,45 @@ func mobileSnapshot(c config, v vehicleSnapshot, now time.Time) map[string]any {
 	return m
 }
 
-// A gap anywhere in a skipped block must also break the simplified polyline.
+// Use largest-triangle-three-buckets on the map plane. Fixed strides cut
+// across corners. Always preserve endpoints and gaps, even in skipped blocks.
 func thinTrace(in []tripPoint, limit int) []tripPoint {
-	if len(in) <= limit {
+	if len(in) <= limit || len(in) < 3 {
 		return in
 	}
-	stride := (len(in)-2)/(limit-1) + 1
-	out := make([]tripPoint, 0, limit)
-	gap := false
-	for i, p := range in {
-		gap = gap || p.Gap
-		if i%stride == 0 || i == len(in)-1 {
-			p.Gap = gap
-			out = append(out, p)
-			gap = false
+	limit = max(limit, 2)
+	out := make([]tripPoint, 1, limit)
+	out[0] = in[0]
+	last := 0
+	emit := func(i int) {
+		p := in[i]
+		for j := last + 1; j < i; j++ {
+			p.Gap = p.Gap || in[j].Gap
 		}
+		out = append(out, p)
+		last = i
 	}
+	for b := 0; b < limit-2; b++ {
+		bound := func(k int) int { return min(len(in), 1+k*(len(in)-2)/(limit-2)) }
+		start, end, next := bound(b), bound(b+1), bound(b+2)
+		var x, y float64
+		for j := end; j < next; j++ {
+			x += in[j].Point[0]
+			y += in[j].Point[1]
+		}
+		prev := in[last].Point
+		x = x/float64(next-end) - prev[0]
+		y = y/float64(next-end) - prev[1]
+		best, area := start, -1.0
+		for j := start; j < end; j++ {
+			p := in[j].Point
+			if a := math.Abs((p[0]-prev[0])*y - (p[1]-prev[1])*x); a > area {
+				best, area = j, a
+			}
+		}
+		emit(best)
+	}
+	emit(len(in) - 1)
 	return out
 }
 
@@ -114,6 +138,9 @@ func (a *adminServer) journal(w http.ResponseWriter, r *http.Request, c config) 
 	if err != nil {
 		w.WriteHeader(500)
 		return
+	}
+	if !c.on("privacy") && c.on("maps") {
+		a.places.restore(data[id])
 	}
 	var list []historicalDrive
 	search := strings.ToLower(strings.TrimSpace(q.Get("search")))
@@ -157,6 +184,11 @@ func (a *adminServer) journal(w http.ResponseWriter, r *http.Request, c config) 
 	list = list[start:min(start+8, total)]
 	if len(list) > 0 && loadDriveTraces(ctx, a.db, list) != nil {
 		w.WriteHeader(500)
+		return
+	}
+	a.places.resolve(ctx, c, list)
+	if !c.on("privacy") && c.current().on("privacy") {
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	result := []journeyRow{}
@@ -213,7 +245,7 @@ func (a *adminServer) journal(w http.ResponseWriter, r *http.Request, c config) 
 					}
 				}
 			} else {
-				row.Points = thinTrace(points, 65)
+				row.Points = thinTrace(points, 160)
 			}
 		}
 		result = append(result, row)

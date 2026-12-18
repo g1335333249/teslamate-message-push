@@ -22,6 +22,7 @@ type adminServer struct {
 	snapshots func() ([]vehicleSnapshot, bool)
 	mu        sync.Mutex
 	sessions  map[string]time.Time
+	places    journalPlaces
 	failures  int
 	reset     time.Time
 }

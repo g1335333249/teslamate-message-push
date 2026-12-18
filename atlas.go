@@ -155,19 +155,8 @@ func readAtlas(ctx context.Context, db *sql.DB, c config, id int, w reportWindow
 		for j := range group {
 			d := &group[j]
 			pts := clipSamples(d.route.series, zones)
-			if len(selected) == 0 && len(pts) > 600 {
-				// Decimate for the overview only. Carry gaps over skipped points.
-				var short []tripPoint
-				gap := false
-				for i, p := range pts {
-					gap = gap || p.Gap
-					if i%((len(pts)+599)/600) == 0 || i == len(pts)-1 {
-						p.Gap = gap
-						short = append(short, p)
-						gap = false
-					}
-				}
-				pts = short
+			if len(selected) == 0 {
+				pts = thinTrace(pts, 600)
 			}
 			data.Trips = append(data.Trips, atlasTrip{ID: d.id, Date: d.start.In(c.reportZone).Format("01-02 15:04"), KM: d.distance.Float64, Points: pts})
 			d.route = tripMap{}

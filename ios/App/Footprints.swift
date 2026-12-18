@@ -155,6 +155,7 @@ struct TrackRow: View {
 }
 
 struct RouteAtlas: View {
+    @AppStorage(MapCoordinates.preference) private var correctMap = MapCoordinates.defaultCorrection
     struct Segment: Identifiable {
         let id: Int
         let trip: Int
@@ -172,7 +173,7 @@ struct RouteAtlas: View {
     @State private var spots: [Spot] = []
     private let palette: [Color] = [.teal, .indigo, .orange, .pink, .blue, .green]
 
-    static func segments(_ trips: [Atlas.Trip]) -> [Segment] {
+    static func segments(_ trips: [Atlas.Trip], map: MapCoordinates = MapCoordinates(correct: false)) -> [Segment] {
         var result: [Segment] = []
         for trip in trips {
             var line: [CLLocationCoordinate2D] = []
@@ -182,21 +183,19 @@ struct RouteAtlas: View {
             }
             for point in trip.Points ?? [] {
                 if point.gap == true { finish() }
-                guard point.p.count == 2 else { finish(); continue }
-                let coord = CLLocationCoordinate2D(latitude: point.p[0], longitude: point.p[1])
-                if CLLocationCoordinate2DIsValid(coord) { line.append(coord) } else { finish() }
+                guard let coord = map.point(point.p) else { finish(); continue }
+                line.append(coord)
             }
             finish()
         }
         return result
     }
 
-    static func density(_ trips: [Atlas.Trip]) -> [Spot] {
+    static func density(_ trips: [Atlas.Trip], map: MapCoordinates) -> [Spot] {
         var cells: [String:(CLLocationCoordinate2D, Int)] = [:]
         for t in trips {
-            for p in t.Points ?? [] where p.p.count == 2 {
-                let coord = CLLocationCoordinate2D(latitude: p.p[0], longitude: p.p[1])
-                guard CLLocationCoordinate2DIsValid(coord) else { continue }
+            for p in t.Points ?? [] {
+                guard let coord = map.point(p.p) else { continue }
                 let key = "\(Int((p.p[0]*500).rounded()))/\(Int((p.p[1]*500).rounded()))"
                 cells[key] = (coord, (cells[key]?.1 ?? 0) + 1)
             }
@@ -236,8 +235,9 @@ struct RouteAtlas: View {
                 }
             }
         }
-        Color.clear.frame(height: 1).task {
-            if heat { spots = Self.density(trips) } else { lines = Self.segments(trips) }
+        Color.clear.frame(height: 1).task(id: correctMap) {
+            let map = MapCoordinates(correct: correctMap)
+            if heat { spots = Self.density(trips, map: map) } else { lines = Self.segments(trips, map: map) }
         }
     }
 }
