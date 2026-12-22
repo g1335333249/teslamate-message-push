@@ -3,11 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/binary"
 	"testing"
 	"time"
 
 	cs "github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/carserver"
+	"github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/keys"
+	"github.com/teslamotors/vehicle-command/pkg/protocol/protobuf/vcsec"
 	"github.com/teslamotors/vehicle-command/pkg/vehicle"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -60,6 +66,53 @@ func TestWriteRequiresAcknowledgement(t *testing.T) {
 		t.Fatal("write after close")
 	}
 }
+func TestPairRequestsCardAndDoesNotGrantAccessOnWrite(t *testing.T) {
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := openSession("TEST1234567890123", key.Bytes())
+	if s == nil {
+		t.Fatal("could not open test session")
+	}
+	defer s.Close()
+	s.jobs <- request{op: "pair"}
+	select {
+	case frame := <-s.tx:
+		if len(frame) < 3 || int(binary.BigEndian.Uint16(frame)) != len(frame)-2 {
+			t.Fatal("invalid pairing frame")
+		}
+		var envelope vcsec.ToVCSECMessage
+		if err := proto.Unmarshal(frame[2:], &envelope); err != nil {
+			t.Fatal(err)
+		}
+		msg := envelope.GetSignedMessage()
+		if msg.GetSignatureType() != vcsec.SignatureType_SIGNATURE_TYPE_PRESENT_KEY {
+			t.Fatal("card confirmation must be requested")
+		}
+		var payload vcsec.UnsignedMessage
+		if err := proto.Unmarshal(msg.GetProtobufMessageAsBytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		op := payload.GetWhitelistOperation()
+		add := op.GetAddKeyToWhitelistAndAddPermissions()
+		if add.GetKeyRole() != keys.Role_ROLE_DRIVER || !bytes.Equal(add.GetKey().GetPublicKeyRaw(), key.PublicKey().Bytes()) {
+			t.Fatal("unexpected key or role")
+		}
+		s.ack <- struct{}{}
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing pair request")
+	}
+	select {
+	case reply := <-s.results:
+		if !reply.OK || reply.State != nil || s.verified {
+			t.Fatal("write acknowledgement must not authorize a key")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing write acknowledgement")
+	}
+}
+
 func TestRequiresFreshPark(t *testing.T) {
 	now := time.Now()
 	p := &cs.DriveState{ShiftState: &cs.ShiftState{Type: &cs.ShiftState_P{P: &cs.Void{}}}, Timestamp: timestamppb.New(now)}
@@ -106,10 +159,36 @@ func TestControls(t *testing.T) {
 		t.Fatal("current range")
 	}
 }
+func TestInstrumentReadings(t *testing.T) {
+	stamp := time.UnixMilli(1777777777123)
+	d := &cs.DriveState{
+		Timestamp:                           timestamppb.New(stamp),
+		OptionalSpeedFloat:                  &cs.DriveState_SpeedFloat{SpeedFloat: 50},
+		OptionalSpeed:                       &cs.DriveState_Speed{Speed: 49},
+		OptionalPower:                       &cs.DriveState_Power{Power: -12},
+		OptionalOdometerInHundredthsOfAMile: &cs.DriveState_OdometerInHundredthsOfAMile{OdometerInHundredthsOfAMile: 10000},
+		OptionalActiveRouteMilesToArrival:   &cs.DriveState_ActiveRouteMilesToArrival{ActiveRouteMilesToArrival: 10},
+		OptionalActiveRouteMinutesToArrival: &cs.DriveState_ActiveRouteMinutesToArrival{ActiveRouteMinutesToArrival: 0},
+	}
+	s := readDrive(d)
+	if *s.DriveMS != stamp.UnixMilli() || *s.Power != -12 || *s.Speed != 50*kmPerMile ||
+		*s.Remaining != 10*kmPerMile || *s.Minutes != 0 || s.Arrival != nil || *s.Odometer != 100*kmPerMile {
+		t.Fatal("unexpected instrument units, timestamp or presence")
+	}
+	s.merge(&cs.VehicleData{ChargeState: &cs.ChargeState{OptionalBatteryRange: &cs.ChargeState_BatteryRange{BatteryRange: 50}}})
+	if *s.Range != 50*kmPerMile {
+		t.Fatal("incorrect range conversion")
+	}
+	var unverified session
+	if unverified.execute(context.Background(), request{op: "motion"}).OK {
+		t.Fatal("read before verification")
+	}
+}
+
 func TestAbsentStateIsUnknown(t *testing.T) {
 	s := readDrive(nil)
 	s.merge(nil)
-	if s.Gear == "P" || s.Locked != nil || s.Speed != nil || s.Battery != nil || s.Port != nil || s.AC != nil {
+	if s.DriveMS != nil || s.Power != nil || s.Range != nil || s.Remaining != nil || s.Gear == "P" || s.Locked != nil || s.Speed != nil || s.Battery != nil || s.Port != nil || s.AC != nil {
 		t.Fatal("missing state must not be inferred")
 	}
 }

@@ -18,6 +18,10 @@ type result struct {
 	State *snapshot
 }
 type snapshot struct {
+	DriveMS                       *int64
+	Power                         *int32
+	Range, Odometer               *float64
+	Remaining, Minutes, Arrival   *float64
 	Gear                          string
 	Speed                         *float64
 	Battery, Limit, Amps, MaxAmps *int32
@@ -90,7 +94,7 @@ func (s *session) execute(ctx context.Context, r request) result {
 		if err := s.car.SendAddKeyRequest(ctx, s.public, false, vcsec.KeyFormFactor_KEY_FORM_FACTOR_IOS_DEVICE); err != nil {
 			return result{Note: "配对请求未确认，请重新连接"}
 		}
-		return result{OK: true, Note: "已发送申请，请按车机提示刷实体钥匙卡，批准后点验证。"}
+		return result{OK: true, Note: "已发送申请。请立即把实体钥匙卡贴到中控台读卡区，无需等车机提示。刷卡后在车机上确认添加钥匙。"}
 	case "verify":
 		s.verified = false
 		if err := s.car.StartSession(ctx, nil); err != nil {
@@ -99,7 +103,7 @@ func (s *session) execute(ctx context.Context, r request) result {
 			}
 			return result{Note: "会话验证失败，请确认已配对、车机已唤醒并重新连接"}
 		}
-	case "read":
+	case "read", "motion":
 		if !s.verified {
 			return result{Note: "请先验证钥匙"}
 		}
@@ -115,6 +119,10 @@ func (s *session) execute(ctx context.Context, r request) result {
 	}
 	s.verified = true
 	state := readDrive(data.GetDriveState())
+	// The foreground cluster interleaves drive-only requests with normal full reads.
+	if r.op == "motion" {
+		return result{OK: true, State: state}
+	}
 	for _, cat := range []vehicle.StateCategory{vehicle.StateCategoryCharge, vehicle.StateCategoryClosures, vehicle.StateCategoryClimate} {
 		if ctx.Err() != nil || s.ctx.Err() != nil {
 			break
@@ -126,8 +134,29 @@ func (s *session) execute(ctx context.Context, r request) result {
 	return result{OK: true, State: state}
 }
 func ptr[T any](v T) *T { return &v }
+
+const kmPerMile = 1.609344
+
 func readDrive(d *cs.DriveState) *snapshot {
 	state := &snapshot{Gear: "—"}
+	if stamp := d.GetTimestamp(); stamp.IsValid() {
+		state.DriveMS = ptr(stamp.AsTime().UnixMilli())
+	}
+	if d.GetOptionalPower() != nil {
+		state.Power = ptr(d.GetPower())
+	}
+	if d.GetOptionalOdometerInHundredthsOfAMile() != nil {
+		state.Odometer = ptr(float64(d.GetOdometerInHundredthsOfAMile()) * kmPerMile / 100)
+	}
+	if d.GetOptionalActiveRouteMilesToArrival() != nil {
+		state.Remaining = ptr(float64(d.GetActiveRouteMilesToArrival()) * kmPerMile)
+	}
+	if d.GetOptionalActiveRouteMinutesToArrival() != nil {
+		state.Minutes = ptr(float64(d.GetActiveRouteMinutesToArrival()))
+	}
+	if d.GetOptionalActiveRouteEnergyAtArrival() != nil {
+		state.Arrival = ptr(float64(d.GetActiveRouteEnergyAtArrival()))
+	}
 	g := d.GetShiftState()
 	switch {
 	case g.GetP() != nil:
@@ -140,14 +169,17 @@ func readDrive(d *cs.DriveState) *snapshot {
 		state.Gear = "D"
 	}
 	if d.GetOptionalSpeedFloat() != nil {
-		state.Speed = ptr(float64(d.GetSpeedFloat()) * 1.609344)
+		state.Speed = ptr(float64(d.GetSpeedFloat()) * kmPerMile)
 	} else if d.GetOptionalSpeed() != nil {
-		state.Speed = ptr(float64(d.GetSpeed()) * 1.609344)
+		state.Speed = ptr(float64(d.GetSpeed()) * kmPerMile)
 	}
 	return state
 }
 func (s *snapshot) merge(data *cs.VehicleData) {
 	c := data.GetChargeState()
+	if c.GetOptionalBatteryRange() != nil {
+		s.Range = ptr(float64(c.GetBatteryRange()) * kmPerMile)
+	}
 	if c.GetOptionalBatteryLevel() != nil {
 		s.Battery = ptr(c.GetBatteryLevel())
 	}

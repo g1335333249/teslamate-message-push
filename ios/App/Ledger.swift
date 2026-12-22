@@ -23,7 +23,7 @@ struct Ledger: View {
     }
 
     var body: some View {
-        List {
+        AdaptiveList {
             Section {
                 PeriodBar()
                 Picker("账单类型", selection: $section) {
@@ -43,6 +43,7 @@ struct Ledger: View {
                     }
                 }
             }
+        } trailing: {
             if let message {
                 Section {
                     Text(message).foregroundStyle(.orange)

@@ -29,73 +29,95 @@ struct Home: View {
     @AppStorage("panels") var order = "车况,趋势,总结"
     @AppStorage("hiddenPanels") var hidden = ""
     @AppStorage("quickOrder") private var shortcuts = QuickActions.order
+    @State private var instruments = false
     private var online: Bool { garage.overview?.connected == true && garage.notice == nil }
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("行迹").font(.largeTitle.bold())
-                        Text("TESLAMATE").tracking(2.5).font(.caption2.bold()).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    CarPicker()
+        AdaptivePage {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("行迹").font(.largeTitle.bold())
+                    Text("TESLAMATE").tracking(2.5).font(.caption2.bold()).foregroundStyle(.secondary)
                 }
-                if let message = garage.notice {
-                    Label(message, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
-                }
-                if let car = garage.car {
-                    if let live=car.live {
-                        Cockpit(car:car,live:live).id(String(car.id)+car.state)
-                    } else { DashboardHero(car: car, connected: online) }
-                    BluetoothEntry(name: car.name, scope: garage.scope)
-                    let plans:[CarePlan]=garage.local("care",[])
-                    ForEach(plans.filter{!$0.done && $0.due(car.km)}) {plan in
-                        NavigationLink {VehicleCare()} label:{
-                            Label(plan.name+"已到期 · 查看养护计划",systemImage:"clock.badge.exclamationmark").foregroundStyle(.orange)
-                        }
+                Spacer()
+                CarPicker()
+            }
+            if let message = garage.notice {
+                Label(message, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
+            }
+            if let car = garage.car {
+                if let live=car.live {
+                    Cockpit(car:car,live:live).id(String(car.id)+car.state)
+                } else { DashboardHero(car: car, connected: online) }
+            }
+        } trailing: {
+            if let car = garage.car {
+                instrumentButton
+                BluetoothEntry(name: car.name, scope: garage.scope)
+                let plans:[CarePlan]=garage.local("care",[])
+                ForEach(plans.filter{!$0.done && $0.due(car.km)}) {plan in
+                    NavigationLink {VehicleCare()} label:{
+                        Label(plan.name+"已到期 · 查看养护计划",systemImage:"clock.badge.exclamationmark").foregroundStyle(.orange)
                     }
-                    QuickActions(names: shortcuts)
-                    if garage.enabled("mobile") { TodayDrive() }
-                    ForEach(order.components(separatedBy:","),id:\.self) { item in
-                    if !hidden.contains(item) {
-                    if item=="车况" {
-                    Panel {
+                }
+                QuickActions(names: shortcuts)
+                if garage.enabled("mobile") { TodayDrive() }
+                ForEach(order.components(separatedBy:","),id:\.self) { item in
+                if !hidden.contains(item) {
+                if item=="车况" {
+                Panel {
+                    HStack {
+                        Metric(label: "累计里程", value: digits(car.km, 0), unit: "km")
+                        Metric(label: "车内温度", value: digits(car.inside), unit: "°C")
+                        Metric(label: "室外温度", value: digits(car.outside), unit: "°C")
+                    }
+                    Divider()
+                    NavigationLink { QueryView(name: "查车况") } label: {
                         HStack {
-                            Metric(label: "累计里程", value: digits(car.km, 0), unit: "km")
-                            Metric(label: "车内温度", value: digits(car.inside), unit: "°C")
-                            Metric(label: "室外温度", value: digits(car.outside), unit: "°C")
-                        }
-                        Divider()
-                        NavigationLink { QueryView(name: "查车况") } label: {
-                            HStack {
-                                Label("完整车况", systemImage: "car.side")
-                                Spacer()
-                                Text(car.batteryAt?.timestamp ?? "等待上报").font(.caption).foregroundStyle(.secondary)
-                                Image(systemName: "chevron.right").font(.caption)
-                            }
+                            Label("完整车况", systemImage: "car.side")
+                            Spacer()
+                            Text(car.batteryAt?.timestamp ?? "等待上报").font(.caption).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.caption)
                         }
                     }
-                    } else if item=="趋势" { WeekPanel(days:garage.week) } else {
-                    Panel {
-                        SectionTitle(title: "用车总结")
-                        HStack {
-                            ForEach(["今日总结","本周总结","本月总结","年度总结"], id: \.self) { name in
-                                NavigationLink { QueryView(name: name) } label: {
-                                    Text(String(name.prefix(2))).frame(maxWidth: .infinity)
-                                }.buttonStyle(.bordered)
-                            }
-                        }
-                    }
-                    } } }
-                } else {
-                    EmptyState(text: "暂无车辆，等待 MQTT 上报")
                 }
-            }.padding(18).frame(maxWidth: 700).frame(maxWidth: .infinity)
+                } else if item=="趋势" { WeekPanel(days:garage.week) } else {
+                Panel {
+                    SectionTitle(title: "用车总结")
+                    HStack {
+                        ForEach(["今日总结","本周总结","本月总结","年度总结"], id: \.self) { name in
+                            NavigationLink { QueryView(name: name) } label: {
+                                Text(String(name.prefix(2))).frame(maxWidth: .infinity)
+                            }.buttonStyle(.bordered)
+                        }
+                    }
+                }
+                } } }
+            } else {
+                EmptyState(text: "暂无车辆，等待 MQTT 上报")
+            }
         }
         .background(Color.paper.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .refreshable { await garage.refresh(force: true) }
+        .fullScreenCover(isPresented: $instruments) { GarageInstruments().privacyShield() }
+    }
+
+    private var instrumentButton: some View {
+        Button { instruments = true } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "gauge.with.dots.needle.67percent")
+                    .font(.title2).foregroundStyle(Color.glow).frame(width: 42, height: 42)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("车内仪表盘").font(.headline)
+                    Text("TeslaMate · 行程采样").font(.caption).foregroundStyle(.white.opacity(0.75))
+                }
+                Spacer()
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+            }
+            .foregroundStyle(.white).padding(14)
+            .background { ZStack { Color.ink; Contours() } }
+            .clipShape(RoundedRectangle(cornerRadius: 21))
+        }.buttonStyle(.plain)
     }
 }
 

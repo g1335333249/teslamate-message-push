@@ -5,6 +5,8 @@ import Combine
 
 struct BLEReading: Decodable {
     let Gear, Charging: String
+    let DriveMS: Int64?
+    let Power, Range, Odometer, Remaining, Minutes, Arrival: Double?
     let Speed, Inside, Outside: Double?
     let Battery, Limit, Amps, MaxAmps: Int?
     let Locked, AC, Port: Bool?
@@ -30,12 +32,14 @@ struct CarAction: Identifiable {
 }
 
 @MainActor
-final class NearbyCar: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+final class NearbyCar: NSObject, ObservableObject {
     enum Phase { case idle, scanning, connecting, linked, verified }
     @Published private(set) var phase = Phase.idle
     @Published private(set) var info = "请在车内准备实体钥匙卡"
     @Published private(set) var keyLabel = ""
     @Published private(set) var reading: BLEReading?
+    @Published private(set) var motion: BLEReading?
+    @Published private(set) var instruments = false
     @Published private(set) var updated: Date?
     @Published private(set) var history: [String] = []
     @Published private(set) var busy = false
@@ -70,7 +74,7 @@ final class NearbyCar: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
     }
 
     func authorize(_ action: CarAction, vin: String = "") async {
-        guard !busy, !scope.isEmpty else { return }
+        guard !busy, !instruments, !scope.isEmpty else { return }
         let token = generation
         busy = true
         refresh?.cancel()
@@ -136,10 +140,12 @@ final class NearbyCar: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
         key = nil
         outgoing = Data()
         writing = false
+        instruments = false
+        motion = nil
         reading = nil
         updated = nil
         info = reason
-        if let pending, !["read", "verify"].contains(pending.code) {
+        if let pending, !["read", "motion", "verify"].contains(pending.code) {
             info += "，操作结果未知，请检查车辆"
             record(pending.title + " · 结果未知")
         }
@@ -244,6 +250,21 @@ final class NearbyCar: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
         else if !busy { schedule() }
     }
 
+    func showInstruments(_ visible: Bool) {
+        guard phase == .verified, instruments != visible else { return }
+        instruments = visible
+        refresh?.cancel()
+        if !busy { refreshReadings() }
+    }
+
+    private func refreshReadings() {
+        if instruments, let updated, Date().timeIntervalSince(updated) < 15 {
+            run(CarAction("motion", "读取行驶数据"))
+        } else {
+            update()
+        }
+    }
+
     func verify() { run(CarAction("verify", "验证钥匙")) }
     func update() { run(CarAction("read", "读取车况")) }
 
@@ -255,7 +276,7 @@ final class NearbyCar: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
         }
         pending = action
         busy = true
-        if action.code != "read" { info = action.title + "…" }
+        if action.code != "read" && action.code != "motion" { info = action.title + "…" }
         pump = Task { [weak self] in
             let deadline = ContinuousClock.now + .seconds(20)
             while !Task.isCancelled {
@@ -282,14 +303,23 @@ final class NearbyCar: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
         pending = nil
         busy = false
         if let reading = reply.State, reply.OK {
-            self.reading = reading
-            updated = Date()
+            motion = reading
+            if action.code != "motion" {
+                self.reading = reading
+                updated = Date()
+            } else if !instruments {
+                // Refresh the full control screen after an in-flight fast read.
+                update()
+                return false
+            }
             phase = .verified
             if action.code == "verify" { info = "本机钥匙已验证" }
             schedule()
         } else {
             info = reply.Note
-            if ["verify", "read"].contains(action.code) {
+            if ["verify", "read", "motion"].contains(action.code) {
+                instruments = false
+                motion = nil
                 phase = .linked
                 reading = nil
                 updated = nil
@@ -304,10 +334,11 @@ final class NearbyCar: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
     private func schedule(after seconds: Int = 6) {
         guard phase == .verified else { return }
         refresh?.cancel()
+        let delay = instruments ? Duration.milliseconds(850) : .seconds(seconds)
         refresh = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            do { try await Task.sleep(for: delay) } catch { return }
             guard !Task.isCancelled else { return }
-            self?.update()
+            self?.refreshReadings()
         }
     }
 
@@ -316,3 +347,10 @@ final class NearbyCar: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
         history = Array(history.prefix(8))
     }
 }
+
+// CoreBluetooth delivers these delegate calls on the .main queue chosen above.
+#if compiler(>=6.0)
+extension NearbyCar: @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {}
+#else
+extension NearbyCar: CBCentralManagerDelegate, CBPeripheralDelegate {}
+#endif

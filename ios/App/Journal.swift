@@ -60,40 +60,39 @@ struct Journal: View {
         return DriveFeed(params:params).id(params.descriptionForKey+String(refresh)+String(garage.enabled("privacy"))+String(garage.enabled("maps")))
     }
     var body:some View {
-        ScrollView {
-            VStack(spacing:16) {
-                HStack(spacing: 10) {
-                    Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-                    TextField("地点、备注或日期", text:$search)
-                        .focused($searching).submitLabel(.search)
-                        .autocorrectionDisabled().onSubmit { searching=false }
-                    if !search.isEmpty {
-                        Button { search="" } label: { Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary) }
-                            .accessibilityLabel("清空搜索")
-                    }
-                    if searching { Button("完成"){searching=false} }
+        AdaptivePage {
+            HStack(spacing: 10) {
+                Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                TextField("地点、备注或日期", text:$search)
+                    .focused($searching).submitLabel(.search)
+                    .autocorrectionDisabled().onSubmit { searching=false }
+                if !search.isEmpty {
+                    Button { search="" } label: { Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary) }
+                        .accessibilityLabel("清空搜索")
                 }
-                .padding(.horizontal,14).frame(minHeight:46)
-                .background(Color.panel,in:RoundedRectangle(cornerRadius:15))
-                HStack {
-                    NavigationLink("实时行程"){ QueryView(name:"实时行程") }
-                    Spacer()
-                    NavigationLink("足迹与导出"){ Footprints() }
-                }.buttonStyle(.bordered)
-                if !garage.enabled("mobile") {
-                    NavigationLink("查看最近行程"){ QueryView(name:"最近行程") }
-                    Text("更新服务并开启「行迹动态车况与行程详情」后可查看原生时间轴。")
-                } else {
-                    PeriodBar()
-                    Picker("筛选",selection:$filter) {
-                        ForEach(["全部","收藏","远途","高能耗"],id:\.self){Text($0)}
-                    }.pickerStyle(.segmented)
-                    if filter=="远途" || filter=="高能耗" { Text(filter=="远途" ? "50 km 及以上":"200 Wh/km 及以上").font(.caption) }
-                    if garage.period.valid && garage.selected>0 {
-                        pageView
-                    }
-                }
-            }.padding().frame(maxWidth:760).frame(maxWidth:.infinity)
+                if searching { Button("完成"){searching=false} }
+            }
+            .padding(.horizontal,14).frame(minHeight:46)
+            .background(Color.panel,in:RoundedRectangle(cornerRadius:15))
+            HStack {
+                NavigationLink("实时行程"){ QueryView(name:"实时行程") }
+                Spacer()
+                NavigationLink("足迹与导出"){ Footprints() }
+            }.buttonStyle(.bordered)
+            if garage.enabled("mobile") {
+                PeriodBar()
+                Picker("筛选",selection:$filter) {
+                    ForEach(["全部","收藏","远途","高能耗"],id:\.self){Text($0)}
+                }.pickerStyle(.segmented)
+                if filter=="远途" || filter=="高能耗" { Text(filter=="远途" ? "50 km 及以上":"200 Wh/km 及以上").font(.caption) }
+            }
+        } trailing: {
+            if !garage.enabled("mobile") {
+                NavigationLink("查看最近行程"){ QueryView(name:"最近行程") }
+                Text("更新服务并开启「行迹动态车况与行程详情」后可查看原生时间轴。")
+            } else if garage.period.valid && garage.selected > 0 {
+                pageView
+            }
         }.background(Color.paper).navigationTitle("行程").toolbar { CarPicker() }
             .scrollDismissesKeyboard(.interactively)
             .refreshable{refresh+=1}

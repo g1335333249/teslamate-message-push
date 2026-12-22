@@ -29,6 +29,7 @@ struct BluetoothControl: View {
     let name: String
     let scope: String
     @Environment(\.scenePhase) private var scene
+    @EnvironmentObject private var garage: Garage
     @StateObject private var car = NearbyCar()
     @State private var vin = ""
     @State private var pending: CarAction?
@@ -38,30 +39,19 @@ struct BluetoothControl: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                banner
-                if car.phase == .idle { setup }
-                if car.phase == .linked { pairing }
-                if let state = car.reading {
-                    status(state)
-                    controls(state)
-                }
-                if !car.history.isEmpty {
-                    Panel {
-                        Text("本次操作").font(.headline)
-                        ForEach(car.history.indices, id: \.self) { i in
-                            Text(car.history[i]).font(.footnote.monospacedDigit())
-                        }
-                    }
-                }
-                Text("仅在此页面前台连接。离开或锁屏即断开，已发送的操作无法撤回。请保留实体钥匙卡。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }.padding().frame(maxWidth: 680).frame(maxWidth: .infinity)
+        ZStack {
+            if car.instruments, let full = car.reading, let drive = car.motion {
+                let input = InstrumentInput(motion: drive, full: full,
+                                            showRoute: garage.overview != nil && !garage.enabled("privacy"))
+                InstrumentPanel(input: input) { car.showInstruments(false) }
+            } else {
+                controlPage
+            }
         }
         .background(Color.paper)
         .navigationTitle("蓝牙车控").navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
+        .toolbar(car.instruments ? .hidden : .visible, for: .navigationBar)
+        .toolbar(car.instruments ? .hidden : .automatic, for: .tabBar)
         .scrollDismissesKeyboard(.interactively)
         .onAppear { car.prepare(scope) }
         .onDisappear { pending = nil; car.stop() }
@@ -81,10 +71,37 @@ struct BluetoothControl: View {
         }
     }
 
+    private var controlPage: some View {
+        AdaptivePage {
+            banner
+            if let state = car.reading {
+                Button { car.showInstruments(true) } label: {
+                    Label("打开蓝牙仪表盘", systemImage: "gauge.with.dots.needle.67percent")
+                        .font(.headline).padding(.vertical, 6).frame(maxWidth: .infinity)
+                }.buttonStyle(.borderedProminent).disabled(car.busy)
+                status(state)
+            }
+        } trailing: {
+            if car.phase == .idle { setup }
+            if car.phase == .linked { pairing }
+            if let state = car.reading { controls(state) }
+            if !car.history.isEmpty {
+                Panel {
+                    Text("本次操作").font(.headline)
+                    ForEach(car.history.indices, id: \.self) { i in
+                        Text(car.history[i]).font(.footnote.monospacedDigit())
+                    }
+                }
+            }
+            Text("仅在车控页和蓝牙仪表盘前台连接。离开或锁屏即断开，已发送的操作无法撤回。请保留实体钥匙卡。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     private func warning(_ action: CarAction) -> String {
         switch action.code {
         case "forget": return "请先在车机「车锁」里移除对应钥匙。删除本机私钥后无法恢复。"
-        case "pair": return "将为 \(name) 申请驾驶员钥匙。仅在自己的车内操作，并按车机提示使用实体钥匙卡批准。"
+        case "pair": return "将为 \(name) 申请驾驶员钥匙。请备好已授权的实体钥匙卡。申请发出后立即在车内刷卡，再核对车机上的添加请求。"
         case "connect": return "确认 \(name) 的 VIN 尾号为 \(vin.suffix(6))。私钥只保存在本机钥匙串。"
         default: return "\(name) · \(car.keyLabel)\n请确认车辆已安全停稳，周围无人和障碍物。将重新读取 P 挡后发送。"
         }
@@ -140,8 +157,13 @@ struct BluetoothControl: View {
     private var pairing: some View {
         Panel {
             Text("车机授权").font(.headline)
-            Text("首次使用请申请配对，按车机提示刷卡确认。已有授权时直接验证。")
-                .font(.subheadline).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                Label("申请配对并完成手机验证。", systemImage: "1.circle")
+                Label("显示已发送后立即刷实体卡，无需等车机提示。", systemImage: "2.circle.fill")
+                    .foregroundStyle(Color.forest).fontWeight(.semibold)
+                Label("在车机上确认添加钥匙，再回到这里验证。", systemImage: "3.circle")
+            }.font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            Text("已在车机授权过的钥匙可直接验证。").font(.caption).foregroundStyle(.secondary)
             Button("申请配对") { pending = CarAction("pair", "申请配对") }.buttonStyle(.bordered)
             Button("已在车机批准，验证钥匙") { car.verify() }.buttonStyle(.borderedProminent)
         }.disabled(car.busy)

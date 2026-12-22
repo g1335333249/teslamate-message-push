@@ -11,7 +11,7 @@ struct Insights: View {
         ("用车报告", ["今日总结","昨日总结","本周总结","本月总结","年度总结"])
     ]
     var body: some View {
-        List {
+        AdaptiveList {
             if search.isEmpty && garage.enabled("recordsMobile") && garage.selected>0 {
                 Section { RecordsPanel().listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
             }
@@ -31,6 +31,7 @@ struct Insights: View {
                     MenuLine(title: "足迹地图与轨迹导出", icon: "map.fill", color: .blue)
                 }
             }
+        } trailing: {
             ForEach(groups.indices, id: \.self) { i in
                 Section(groups[i].0) {
                     ForEach(groups[i].1.filter{search.isEmpty || $0.contains(search)}, id: \.self) { name in
