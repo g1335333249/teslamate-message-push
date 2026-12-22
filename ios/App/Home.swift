@@ -48,6 +48,7 @@ struct Home: View {
                     if let live=car.live {
                         Cockpit(car:car,live:live).id(String(car.id)+car.state)
                     } else { DashboardHero(car: car, connected: online) }
+                    BluetoothEntry(name: car.name, scope: garage.scope)
                     let plans:[CarePlan]=garage.local("care",[])
                     ForEach(plans.filter{!$0.done && $0.due(car.km)}) {plan in
                         NavigationLink {VehicleCare()} label:{

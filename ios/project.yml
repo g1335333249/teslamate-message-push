@@ -8,7 +8,7 @@ settings:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     CURRENT_PROJECT_VERSION: 1
-    MARKETING_VERSION: 1.5.0
+    MARKETING_VERSION: 1.6.0
     GENERATE_INFOPLIST_FILE: YES
     SUPPORTS_MACCATALYST: NO
 targets:
@@ -26,7 +26,10 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_NSCameraUsageDescription: 用于拍摄停车位置或费用凭证，仅保存在本机。
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: 仅在点选测距时计算你与车辆的直线距离。
-        INFOPLIST_KEY_NSFaceIDUsageDescription: 用于解锁行迹，保护车辆位置和行程信息。
+        INFOPLIST_KEY_NSFaceIDUsageDescription: 用于解锁行迹、验证本机钥匙和确认蓝牙控车操作。
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: 仅在使用蓝牙车控时连接附近的车辆，读取车况并发送你确认的操作。
+        SWIFT_OBJC_BRIDGING_HEADER: VehicleBridge/MileBridge.h
+        OTHER_LDFLAGS: '$(inherited) "$(SRCROOT)/Generated/libMileVehicle.a" -framework Security -framework CoreFoundation -framework Foundation -framework SystemConfiguration -lresolv'
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   MileTests:
     type: bundle.unit-test

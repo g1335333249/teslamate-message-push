@@ -66,6 +66,7 @@ jobs:
         run: |
           command -v xcodegen || brew install xcodegen
           command -v 7zz || brew install sevenzip
+          bash ci/vehicle.sh
           swift ci/icon.swift
           xcodegen generate
       - name: Sign for registered devices and encrypt

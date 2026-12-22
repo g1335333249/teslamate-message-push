@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "${GITHUB_ACTIONS:-}" = true ]] || { echo "Run through GitHub Actions"; exit 1; }
+bash ci/vehicle.sh
 mkdir -p dist
 xcodebuild -version
 if [[ ! -f Watch/Assets.xcassets/WatchIcon.appiconset/Mile.png ]]; then swift ci/icon.swift; fi

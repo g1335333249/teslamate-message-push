@@ -74,6 +74,7 @@ struct OfflineSnapshot: View {
                 ForEach(cache.cars) { car in
                     Panel {
                         Text(car.name).font(.headline)
+                        BluetoothEntry(name: car.name, scope: garage.address + "/" + String(car.id))
                         HStack {
                             Metric(label:"电量",value:car.battery.map(String.init) ?? "—",unit:"%")
                             Metric(label:"续航",value:digits(car.range),unit:"km")

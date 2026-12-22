@@ -40,6 +40,7 @@ struct Journey: Decodable {
 struct Journal: View {
     @EnvironmentObject var garage:Garage
     @State private var search=""
+    @FocusState private var searching:Bool
     @State private var filter="全部"
     @State private var refresh=0
     private var stars:Set<Int> {garage.local("stars",Set<Int>())}
@@ -61,6 +62,19 @@ struct Journal: View {
     var body:some View {
         ScrollView {
             VStack(spacing:16) {
+                HStack(spacing: 10) {
+                    Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                    TextField("地点、备注或日期", text:$search)
+                        .focused($searching).submitLabel(.search)
+                        .autocorrectionDisabled().onSubmit { searching=false }
+                    if !search.isEmpty {
+                        Button { search="" } label: { Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary) }
+                            .accessibilityLabel("清空搜索")
+                    }
+                    if searching { Button("完成"){searching=false} }
+                }
+                .padding(.horizontal,14).frame(minHeight:46)
+                .background(Color.panel,in:RoundedRectangle(cornerRadius:15))
                 HStack {
                     NavigationLink("实时行程"){ QueryView(name:"实时行程") }
                     Spacer()
@@ -81,7 +95,7 @@ struct Journal: View {
                 }
             }.padding().frame(maxWidth:760).frame(maxWidth:.infinity)
         }.background(Color.paper).navigationTitle("行程").toolbar { CarPicker() }
-            .searchable(text:$search,prompt:"地点、备注或日期")
+            .scrollDismissesKeyboard(.interactively)
             .refreshable{refresh+=1}
     }
 }

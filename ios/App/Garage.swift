@@ -231,7 +231,7 @@ struct MileApp: App {
                             }
                         }
                 } else if let cache=garage.offline {
-                    OfflineSnapshot(cache:cache) { Task { await garage.restore() } }
+                    NavigationStack { OfflineSnapshot(cache:cache) { Task { await garage.restore() } } }
                 } else { SignIn() }
             }
             .preferredColorScheme(theme == 0 ? nil : theme == 1 ? .light : .dark)
