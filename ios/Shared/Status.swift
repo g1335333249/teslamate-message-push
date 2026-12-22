@@ -16,6 +16,9 @@ struct Status:Codable,Hashable {
     var sentry:String
     var detail:String
     var stamp:String
+    var finish:Int?
+    var week:[Double]?
+    var today,temperature:Double?
     static let empty=Status(state:"打开行迹同步",battery:"—",range:"—",lock:"",sentry:"",detail:"",stamp:"")
     static let key="mile.status"
     static var shared:UserDefaults? {

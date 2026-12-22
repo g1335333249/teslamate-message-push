@@ -15,7 +15,7 @@ targets:
   MileWidgets:
     type: app-extension
     platform: iOS
-    sources: [Shared, Widgets]
+    sources: [Shared, Widgets, App/VehicleArtwork.swift, App/Images.xcassets]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.teslamatepush.mile.widgets

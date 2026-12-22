@@ -2,7 +2,12 @@ import SwiftUI
 
 struct Ledger: View {
     @EnvironmentObject var garage: Garage
-    @State private var section = 0
+    @State private var section: Int
+    @State private var addOnOpen: Bool
+    init(initial: Int = 0, add: Bool = false) {
+        _section = State(initialValue: initial)
+        _addOnOpen = State(initialValue: add)
+    }
     @State private var batch=false
     @State private var result: Finance?
     @State private var message: String?
@@ -61,11 +66,17 @@ struct Ledger: View {
                 }
             }
         }
-        .task(id: key) { await fetch() }
+        .task(id: key+String(garage.revision)) {
+            await fetch()
+            if addOnOpen && garage.enabled("ledger") && garage.selected > 0 {
+                addOnOpen=false
+                editing=Expense(Day:garage.today,Category:"停车")
+            }
+        }
         .refreshable { await fetch() }
         .disabled(saving)
         .sheet(item: $editing) { entry in
-            ExpenseEditor(entry: entry, bill: result?.Bills?.first { $0.ID == entry.Session }) { updated in
+            ExpenseEditor(entry: entry, bill: result?.Bills?.first { $0.ID == entry.Session },history:result?.Bills ?? []) { updated in
                 await save(updated)
             }.privacyShield()
         }
@@ -106,6 +117,7 @@ struct Ledger: View {
             }
         }
         Spending(data:data)
+        if garage.enabled("totalCost") { Ownership(data:data) }
         Section("费用分布") {
             ForEach(data.Categories.keys.sorted(), id: \.self) { category in
                 LabeledContent(category, value: "¥\(digits(data.Categories[category], 2))")
@@ -120,6 +132,8 @@ struct Ledger: View {
             Section("本地费用") {
                 ForEach(expenses.sorted { $0.Day > $1.Day }) { item in
                     VStack(alignment: .leading, spacing: 4) {
+                        if let trip=item.Trip {Text("行程 #\(trip)").font(.caption).foregroundStyle(Color.forest)}
+                        DisclosureGroup("本机票据"){LocalPhoto(key:"receipt-"+item.recordID)}
                         LabeledContent(item.Category, value: "¥\(digits(item.Amount, 2))")
                         Text("\(item.Day)  \(item.Note)").foregroundStyle(.secondary).font(.caption)
                     }.swipeActions {
@@ -138,6 +152,9 @@ struct Ledger: View {
             Button("批量补录未记账电费",systemImage:"checklist"){batch=true}
         }
         if rows.isEmpty { EmptyState() }
+        if garage.enabled("chargeCharts") && garage.enabled("mobile") && !rows.isEmpty {
+            NavigationLink("充电曲线与区间对比") { ChargeCompare(rows:rows) }
+        }
         ForEach(rows, id: \.ID) { bill in
             Section {
                 LabeledContent(bill.Station, value: bill.Cost == nil ? "待补录" : "¥" + digits(bill.Cost, 2))
@@ -147,6 +164,12 @@ struct Ledger: View {
                     Metric(label: "峰值", value: digits(bill.Peak), unit: "kW")
                 }
                 BillInfo(bill:bill)
+                if let ref=EnergyRank.reference(bill,from:rows) {
+                    Text("本站此前综合单价 ¥"+digits(ref,3)+"/kWh").font(.caption)
+                    if let paid=bill.Cost, let kwh=bill.billingEnergy(useAdded:false),paid/kwh>ref*1.25 {
+                        Label("本次单价高于历史均价 25% 以上",systemImage:"exclamationmark.triangle").foregroundStyle(.orange).font(.caption)
+                    }
+                }
                 if garage.enabled("chargeCharts") {
                     NavigationLink("功率曲线") {
                         ChargePlot(query: query, bill: bill)
@@ -174,6 +197,7 @@ struct Ledger: View {
     }
 
     @ViewBuilder private func stations(_ rows: [Finance.Station]) -> some View {
+        if !rows.isEmpty { EnergyRank(rows:result?.Bills ?? []) }
         if rows.isEmpty { EmptyState(text: garage.enabled("stations") ? "暂无可展示的充电站" : "充电站统计已关闭") }
         ForEach(rows, id: \.Key) { station in
             VStack(alignment: .leading, spacing: 9) {
@@ -231,6 +255,7 @@ struct Ledger: View {
 struct ExpenseEditor: View {
     @State var entry: Expense
     let bill: Finance.Bill?
+    var history:[Finance.Bill] = []
     let save: (Expense) async -> Void
     @EnvironmentObject var garage:Garage
     @State private var service=""
@@ -292,6 +317,12 @@ struct ExpenseEditor: View {
                 Text(byRate ? "请检查单价和合计金额，单价最多 6 位小数。" : "请填写非负金额，最多 2 位小数。")
                     .font(.footnote).foregroundStyle(.orange)
             }
+            if let ref=EnergyRank.reference(bill,from:history) {
+                Button("采用本站历史综合单价 ¥"+digits(ref,4)+"/kWh"){
+                    rate=digits(ref,4);byRate=true;useAdded=(bill.Used ?? 0)<=0
+                    service="";parking="";discount=""
+                }
+            }
             if let estimate=bill.Estimate {
                 Button("采用家充分时估算 ¥"+digits(estimate,2)){byRate=false;amount=digits(estimate,2)}
             }
@@ -317,7 +348,7 @@ struct ExpenseEditor: View {
                         Text("从所选日期开始自动入账，请选今天或以后。月底没有对应日期时取当月最后一天。").font(.caption)
                     }
                     Picker("分类", selection: $entry.Category) {
-                        ForEach(["停车","保险","洗车","高速","保养","车贷","其他"]+(entry.Interval==nil ? ["预算"]:[]), id: \.self) { Text($0) }
+                        ForEach(["停车","保险","洗车","高速","保养","车贷","其他"]+(entry.Interval==nil && entry.Trip==nil ? ["预算"]:[]), id: \.self) { Text($0) }
                     }
                     DatePicker("日期", selection: $date, displayedComponents: .date)
                     TextField("说明（可选）", text: $entry.Note)

@@ -22,6 +22,7 @@ type adjustments struct {
 	Rate                       string
 }
 type expense struct {
+	Trip                    int          `json:",omitempty"`
 	Extras                  *adjustments `json:",omitempty"`
 	Interval                int          `json:",omitempty"`
 	Items                   []expense    `json:",omitempty"`
@@ -39,8 +40,10 @@ type station struct {
 }
 
 type bill struct {
+	EndAt int64
 	Extras                  *adjustments
 	Estimate                *float64
+	Minutes                 float64
 	Key                     string
 	ID                      int
 	Date, Station           string
@@ -108,6 +111,12 @@ func editExpense(ctx context.Context, db *sql.DB, c config, id int, r *http.Requ
 	day, err := time.ParseInLocation(time.DateOnly, e.Day, c.reportZone)
 	if err != nil {
 		return fmt.Errorf("日期无效")
+	}
+	if e.Trip != 0 {
+		var ok bool
+		if e.Trip < 0 || e.Interval != 0 || e.Category == "充电" || e.Category == "预算" || db == nil || db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM drives WHERE car_id=$1 AND id=$2 AND end_date IS NOT NULL)", id, e.Trip).Scan(&ok) != nil || !ok {
+			return fmt.Errorf("关联行程无效")
+		}
 	}
 	e.ID = rand.Text()
 	switch e.Category {
@@ -186,7 +195,7 @@ func getFinance(ctx context.Context, db *sql.DB, c config, id int, w reportWindo
 	if err != nil {
 		return f, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT cp.id,cp.end_date,cp.geofence_id,cp.address_id,cp.charge_energy_added,cp.charge_energy_used,cp.cost,
+	rows, err := db.QueryContext(ctx, `SELECT cp.id,cp.end_date,extract(epoch from cp.end_date-cp.start_date)/60,cp.geofence_id,cp.address_id,cp.charge_energy_added,cp.charge_energy_used,cp.cost,
  CASE WHEN cp.end_date>=$2 AND cp.end_date<$3 THEN (SELECT max(charger_power) FROM charges WHERE charging_process_id=cp.id) END
  FROM charging_processes cp WHERE car_id=$1 AND end_date>start_date ORDER BY end_date DESC`, id, w.start.UTC(), w.end.UTC())
 	if err != nil {
@@ -198,10 +207,11 @@ func getFinance(ctx context.Context, db *sql.DB, c config, id int, w reportWindo
 		var b bill
 		var p historicalDrive
 		var end time.Time
-		if err = rows.Scan(&b.ID, &end, &p.startGeofence, &p.startAddress, &b.Added, &b.Used, &b.Cost, &b.Peak); err != nil {
+		if err = rows.Scan(&b.ID, &end, &b.Minutes, &p.startGeofence, &p.startAddress, &b.Added, &b.Used, &b.Cost, &b.Peak); err != nil {
 			return f, err
 		}
 		b.Home = p.startGeofence.Valid && c.homeChargingIDs[int(p.startGeofence.Int64)]
+		b.EndAt=end.Unix()
 		b.Date = end.In(c.reportZone).Format("2006-01-02 15:04")
 		if e, ok := manual[b.ID]; ok && b.Cost == nil {
 			b.Cost = &e.Amount
@@ -383,6 +393,34 @@ func (a *adminServer) financeAPI(w http.ResponseWriter, r *http.Request, c confi
 	}
 	if !c.on("ledger") && !c.on("stations") && !c.on("totalCost") && !c.on("savings") {
 		http.Error(w, "费用功能已关闭", 400)
+		return
+	}
+	if raw := r.URL.Query().Get("linked"); raw != "" && r.Method == "GET" {
+		if !c.on("ledger") {
+			w.WriteHeader(403)
+			return
+		}
+		ids := map[int]bool{}
+		for _, part := range strings.Split(raw, ",") {
+			key, e := strconv.Atoi(part)
+			if e != nil || key <= 0 || len(ids) >= 500 {
+				w.WriteHeader(400)
+				return
+			}
+			ids[key] = true
+		}
+		all, e := extras[expense](c.store, carPrefix("expense", id))
+		if e != nil {
+			w.WriteHeader(500)
+			return
+		}
+		f := finance{Categories: map[string]float64{}}
+		for _, item := range all {
+			if ids[item.Trip] {
+				f.Expenses = append(f.Expenses, item)
+			}
+		}
+		json.NewEncoder(w).Encode(f)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)

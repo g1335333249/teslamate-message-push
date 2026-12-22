@@ -18,6 +18,9 @@ struct Insights: View {
             if !favorites.isEmpty && search.isEmpty {
                 Section("常用") {ForEach(favorites.sorted(),id:\.self){name in NavigationLink(name){QueryView(name:name)}}}
             }
+            if garage.enabled("batteryLab") && garage.enabled("batteryCharts") {
+                NavigationLink { BatteryCenter() } label: { MenuLine(title:"电池健康中心",icon:"battery.100.bolt",color:.green) }
+            }
             Section("数据中心") {
                 ForEach(Analysis.allCases.filter{search.isEmpty || $0.title.contains(search)}, id: \.self) { view in
                     NavigationLink { AnalysisScreen(view: view) } label: {

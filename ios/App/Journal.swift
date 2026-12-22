@@ -5,6 +5,8 @@ import Charts
 struct JourneyPage: Decodable {
     let rows:[Journey]
     let total:Int
+    let days:[String:DaySummary]?
+    let deferred:Bool?
 }
 
 struct Journey: Decodable {
@@ -15,6 +17,12 @@ struct Journey: Decodable {
             return Color(red:Double(n >> 16)/255,green:Double(n >> 8 & 255)/255,blue:Double(n & 255)/255)
         }
     }
+    struct Mean: Decodable {
+        let Count:Int
+        let Minutes, Speed:Double
+        let Energy,Efficiency,Achievement:Double?
+    }
+    let Mean:Mean?
     let ID:Int
     let Start,End,From,To,Comparison:String
     let KM,Minutes:Double
@@ -33,41 +41,22 @@ struct Journal: View {
     @EnvironmentObject var garage:Garage
     @State private var search=""
     @State private var filter="全部"
-    @State private var page=0
     @State private var refresh=0
     private var stars:Set<Int> {garage.local("stars",Set<Int>())}
     private var query:[String:String] {
         var q=garage.period.query(garage.selected)
-        q["search"]=search;q["filter"]=filter;q["page"]=String(page)
+        let book:TripBook=garage.local("book",TripBook())
+        q["search"]=search;q["filter"]=filter
+        if !search.isEmpty {
+            q["matches"]=book.notes.filter{$0.value.localizedCaseInsensitiveContains(search)}.keys.sorted().map(String.init).joined(separator:",")
+            if !garage.enabled("privacy"),let alias=book.aliases.first(where:{$0.value==search}) { q["search"]=alias.key }
+        }
         if filter=="收藏" { q["stars"]=stars.sorted().map(String.init).joined(separator:",") }
         return q
     }
-    @ViewBuilder private var pageView:some View {
-        let params=query
-        Remote(key:params.descriptionForKey+String(refresh)) { client -> JourneyPage in
-            try await Task.sleep(for:.milliseconds(260))
-            return try await client.read("journal",params)
-        } content:{ data in
-            if data.rows.isEmpty {EmptyState(text:"没有匹配的行程")}
-            if data.total>8 || page>0 {
-                HStack {
-                    Button("上一页"){page-=1}.disabled(page==0)
-                    Spacer()
-                    Text("第 \(page+1) 页 · \(data.total) 段").font(.caption)
-                    Spacer()
-                    Button("下一页"){page+=1}.disabled((page+1)*8>=data.total)
-                }
-            }
-            LazyVStack(spacing:14) {
-                ForEach(data.rows,id:\.ID){ trip in
-                    NavigationLink {
-                        JourneyDetail(trip:trip,params:garage.period.query(garage.selected))
-                    } label:{
-                        JourneyCard(trip:trip,starred:stars.contains(trip.ID))
-                    }.buttonStyle(.plain)
-                }
-            }
-        }
+    private var pageView:some View {
+        let params = query
+        return DriveFeed(params:params).id(params.descriptionForKey+String(refresh)+String(garage.enabled("privacy"))+String(garage.enabled("maps")))
     }
     var body:some View {
         ScrollView {
@@ -92,9 +81,8 @@ struct Journal: View {
                 }
             }.padding().frame(maxWidth:760).frame(maxWidth:.infinity)
         }.background(Color.paper).navigationTitle("行程").toolbar { CarPicker() }
-            .searchable(text:$search,prompt:"出发地、目的地或日期")
+            .searchable(text:$search,prompt:"地点、备注或日期")
             .refreshable{refresh+=1}
-            .onChange(of:[search,filter,garage.scope,garage.period.from,garage.period.to]){ _,_ in page=0 }
     }
 }
 
@@ -121,6 +109,7 @@ struct JourneyCard: View {
                 Text("┊   \(digits(trip.Minutes,0)) 分钟 · \(trip.Before.map(String.init) ?? "—")% → \(trip.After.map(String.init) ?? "—")%").foregroundStyle(.secondary).font(.caption)
                 stopRow(trip.End, trip.destinationLabel, icon: "mappin.circle.fill", color: .orange)
             }.font(.subheadline.bold()).monospacedDigit()
+            if let note=garage.local("book",TripBook()).notes[trip.ID] {Text(note).font(.footnote).foregroundStyle(.secondary)}
             if preview,let points=trip.Points,points.count>1 {
                 RoutePreview(points:points,cursor:points.count-1).frame(height:126).clipShape(RoundedRectangle(cornerRadius:14)).allowsHitTesting(false)
             }
@@ -136,7 +125,7 @@ struct JourneyCard: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: icon).foregroundStyle(color).frame(width: 16)
             Text(String(time.suffix(5))).fixedSize()
-            Text(garage.enabled("privacy") ? "已隐藏地点" : place)
+            Text(garage.enabled("privacy") ? "已隐藏地点" : garage.local("book",TripBook()).label(place))
                 .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -150,6 +139,41 @@ struct RoutePreview:View {
     var spans:[[Int64]]=[]
     var interactive=false
     var plan:RoutePlan?=nil
+    var layer=0
+    var paint=0
+    var select: ((Int)->Void)?
+    private var style: MapStyle {
+        if layer==1 {return .imagery(elevation:.flat)}
+        if layer==2 {return .hybrid(elevation:.flat)}
+        return .standard(elevation:.flat)
+    }
+    private func stroke(_ band:Int)->Color {
+        if band<0 {return .teal}
+        if paint==0 {return levels.indices.contains(band) ? levels[band].tint : .teal}
+        return [Color.green,.mint,.blue,.orange,.red][band]
+    }
+    private func category(_ point:Sample)->Int {
+        let value:Double?
+        switch paint {
+        case 1: value=point.s.map{$0/30}
+        case 2: value=point.a.map{$0/100}
+        default: value=point.w.map{max(0,$0/15+1)}
+        }
+        return value.map{Int(max(0,min(4,$0)))} ?? -1
+    }
+    private var stops:[Int] {
+        guard interactive else{return []}
+        var start:Int?
+        var markers:[Int]=[]
+        for (i,p) in points.enumerated() {
+            if p.gap==true || (p.s ?? 2)>=1 {start=nil}
+            if (p.s ?? 2)<1 {
+                if start==nil {start=i}
+                if let j=start,p.t-points[j].t>=120000,markers.last != j {markers.append(j)}
+            }
+        }
+        return markers
+    }
     struct Line:Identifiable {
         let id:Int
         let band:Int
@@ -162,7 +186,7 @@ struct RoutePreview:View {
         for i in points.indices.dropFirst() {
             let previous = points[i-1]
             while span+1 < spans.count && spans[span+1][0] <= previous.t { span += 1 }
-            let band = spans.isEmpty ? -1 : Int(spans[span][1])
+            let band = paint == 0 ? (spans.isEmpty ? -1 : Int(spans[span][1])) : category(points[i])
             guard points[i].gap != true, let from = coordinates[i-1], let to = coordinates[i] else {
                 newLine = true
                 continue
@@ -179,9 +203,13 @@ struct RoutePreview:View {
         let map = MapCoordinates(correct: correctMap)
         let coordinates = points.map { map.point($0.p) }
         let remaining = (plan?.path ?? []).compactMap(map.point)
+        MapReader { proxy in
         Map(interactionModes:interactive ? .all:[]) {
             ForEach(lines(coordinates)){ l in
-                MapPolyline(coordinates:l.path).stroke(levels.indices.contains(l.band) ? levels[l.band].tint : Color.teal,lineWidth:5)
+                MapPolyline(coordinates:l.path).stroke(stroke(l.band),lineWidth:5)
+            }
+            ForEach(stops,id:\.self) { index in
+                if let point=coordinates[index] { Marker("停留",systemImage:"pause.fill",coordinate:point).tint(.indigo) }
             }
             if remaining.count > 1 {
                 MapPolyline(coordinates: remaining)
@@ -197,7 +225,19 @@ struct RoutePreview:View {
                     Circle().fill(.blue).frame(width:16,height:16).overlay(Circle().stroke(.white,lineWidth:3)).shadow(radius:3)
                 }
             }
-        }.mapStyle(.standard(elevation:.flat,pointsOfInterest:.excludingAll)).id(correctMap)
+        }.mapStyle(style).id(correctMap)
+            .onTapGesture { offset in
+                guard let select else{return}
+                var best:CGFloat=36
+                var match:Int?
+                for (i,p) in coordinates.enumerated() {
+                    guard let p, let xy=proxy.convert(p,to:.local) else{continue}
+                    let d=hypot(xy.x-offset.x,xy.y-offset.y)
+                    if d<best {best=d;match=i}
+                }
+                if let match {select(match)}
+            }
+        }
     }
 }
 
@@ -235,6 +275,9 @@ struct JourneyDetail:View {
                             }
                             if !d.Comparison.isEmpty {Divider();Text(d.Comparison).font(.footnote)}
                         }
+                        if let mean=d.Mean,mean.Count>0 { RouteComparison(trip:d,mean:mean) }
+                        if garage.enabled("ledger") { TripLedger(trip:d) }
+                        TripNotes(trip:d)
                         PosterShare(trip:d)
                     }
                 }
@@ -266,8 +309,10 @@ struct Replay:View {
     @State var speed=10
     @State var playing=false
     @State var full=false
+    @State var layer=0
+    @State var paint=0
     var plot:some View {
-        RoutePreview(points:points,cursor:cursor,levels:trip.Levels ?? [],spans:trip.Spans ?? [],interactive:true)
+        RoutePreview(points:points,cursor:cursor,levels:trip.Levels ?? [],spans:trip.Spans ?? [],interactive:true,layer:layer,paint:paint,select:{cursor=$0;playing=false})
     }
     func reading(_ p:Sample)->Double? { [p.s,p.w,p.a,p.b][metric] }
     var controls:some View {
@@ -281,6 +326,7 @@ struct Replay:View {
                 Picker("倍速",selection:$speed){ForEach([1,5,10,30,60],id:\.self){Text("\($0)×")}}
             }
             let point=points[cursor]
+            Text("\(digits(point.s,0)) km/h    ·    \(digits(point.b,0))%    ·    \(digits(point.w)) kW    ·    \(digits(point.a,0)) m").font(.caption.monospacedDigit())
             HStack {
                 Text(Date(timeIntervalSince1970:Double(point.t)/1000),style:.time)
                 Spacer()
@@ -290,14 +336,22 @@ struct Replay:View {
     }
     var body:some View {
         Panel {
-            SectionTitle(title:"轨迹回放",detail:"能耗 · Wh/km")
+            SectionTitle(title:"轨迹回放",detail:"点选轨迹查看当时数据")
+            HStack {
+                Picker("底图",selection:$layer) {Text("标准").tag(0);Text("卫星").tag(1);Text("混合").tag(2)}
+                Picker("着色",selection:$paint){ Text("能耗").tag(0);Text("速度").tag(1);Text("海拔").tag(2);Text("回收与功率").tag(3) }
+            }.pickerStyle(.menu)
             plot.frame(height:260).clipShape(RoundedRectangle(cornerRadius:16))
                 .overlay(alignment:.bottomTrailing){Button("全屏",systemImage:"arrow.up.left.and.arrow.down.right"){full=true}.buttonStyle(.borderedProminent).padding()}
+            if paint != 0 {
+                Text(["","速度 · 30 / 60 / 90 / 120 km/h","海拔 · 100 / 200 / 300 / 400 m","功率 · 0 / 15 / 30 / 45 kW，负值为回收"][paint]+" · 绿到红").font(.caption2)
+            } else {
             ScrollView(.horizontal,showsIndicators:false){HStack {
                 ForEach(trip.Levels ?? [],id:\.label){ level in
                     Label {Text(level.label)} icon:{Circle().fill(level.tint).frame(width:9,height:9)}
                 }
             }}.font(.caption2)
+            }
             controls
             Picker("曲线",selection:$metric){ Text("速度").tag(0);Text("功率").tag(1);Text("海拔").tag(2);Text("电量").tag(3) }.pickerStyle(.segmented)
             Chart {

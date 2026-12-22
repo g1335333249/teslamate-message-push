@@ -8,7 +8,7 @@ settings:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     CURRENT_PROJECT_VERSION: 1
-    MARKETING_VERSION: 1.1.2
+    MARKETING_VERSION: 1.5.0
     GENERATE_INFOPLIST_FILE: YES
     SUPPORTS_MACCATALYST: NO
 targets:
@@ -24,6 +24,8 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_NSCameraUsageDescription: 用于拍摄停车位置或费用凭证，仅保存在本机。
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: 仅在点选测距时计算你与车辆的直线距离。
         INFOPLIST_KEY_NSFaceIDUsageDescription: 用于解锁行迹，保护车辆位置和行程信息。
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   MileTests:

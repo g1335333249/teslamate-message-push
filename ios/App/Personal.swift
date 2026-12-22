@@ -26,6 +26,7 @@ extension Garage {
 
 struct Personal: View {
     @AppStorage(MapCoordinates.preference) private var correctMap = MapCoordinates.defaultCorrection
+    @AppStorage("quickOrder") var shortcuts = QuickActions.order
     @AppStorage("appearance") var theme = 0
     @AppStorage("panels") var order = "车况,趋势,总结"
     @AppStorage("hiddenPanels") var hidden = ""
@@ -38,6 +39,14 @@ struct Personal: View {
                 Toggle("中国大陆地图纠偏", isOn: $correctMap)
             } footer: {
                 Text("在大陆底图上对齐行驶轨迹和停车位置。若数据源已做过纠偏，或使用海外底图，请关闭。原始定位和轨迹导出不受影响。")
+            }
+            Section("快捷操作 · 拖动排序") {
+                ForEach(shortcuts.components(separatedBy:","),id:\.self) { Text($0) }
+                    .onMove { source,target in
+                        var items = shortcuts.components(separatedBy:",")
+                        items.move(fromOffsets:source,toOffset:target)
+                        shortcuts = items.joined(separator:",")
+                    }
             }
             Section("首页卡片 · 长按右侧拖动") {
                 ForEach(order.components(separatedBy:","),id:\.self) { item in

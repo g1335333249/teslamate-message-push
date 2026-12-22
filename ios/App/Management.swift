@@ -19,6 +19,9 @@ struct Management: View {
             Section("我的行迹") {
                 NavigationLink { VehicleCare() } label: { MenuLine(title:"车辆档案与养护",icon:"car.fill") }
                 NavigationLink { Personal() } label: { MenuLine(title:"外观与布局",icon:"paintpalette.fill") }
+                if garage.enabled("personalSync") && garage.selected>0 {
+                    NavigationLink { DeviceSync() } label:{MenuLine(title:"设备同步",icon:"arrow.triangle.2.circlepath.icloud")}
+                }
                 NavigationLink { AppleOptions() } label: { MenuLine(title:"小组件与通知",icon:"bell.fill") }
             }
             Section("管理后台") {

@@ -14,6 +14,15 @@ import (
 func mobileSnapshot(c config, v vehicleSnapshot, now time.Time) map[string]any {
 	ch := v.charge
 	m := map[string]any{"sensors": v.sensors, "issues": v.issues, "electric": c.prices.electric, "tires": []*float64{v.tires.wheels[0].pressure, v.tires.wheels[1].pressure, v.tires.wheels[2].pressure, v.tires.wheels[3].pressure}}
+	var latest time.Time
+	for _, wheel := range v.tires.wheels {
+		if wheel.pressure != nil && wheel.at.After(latest) {
+			latest = wheel.at
+		}
+	}
+	if !latest.IsZero() {
+		m["tiresAt"] = latest.In(c.reportZone)
+	}
 	if v.state == "charging" {
 		m["power"], m["amps"], m["volts"], m["target"], m["added"] = ch.powerKW, ch.current, ch.voltage, ch.target, ch.energy
 		if ch.finishEstimate.After(now) {
@@ -109,6 +118,7 @@ func thinTrace(in []tripPoint, limit int) []tripPoint {
 }
 
 type journeyRow struct {
+	Mean                                              routeMean
 	ID                                                int
 	Start, End, From, To                              string
 	KM, Minutes                                       float64
@@ -134,6 +144,14 @@ func (a *adminServer) journal(w http.ResponseWriter, r *http.Request, c config) 
 		w.WriteHeader(400)
 		return
 	}
+	near, _ := strconv.ParseInt(q.Get("near"), 10, 64)
+	if q.Has("near") {
+		if near <= 0 || r.Method != "GET" || detail != 0 || time.Unix(near, 0).Before(period.start) || !time.Unix(near, 0).Before(period.end) {
+			w.WriteHeader(400)
+			return
+		}
+		period.start = period.start.AddDate(0, 0, -2)
+	}
 	data, err := readSamples(ctx, a.db, period, map[int]bool{id: true}, false, !c.on("privacy"))
 	if err != nil {
 		w.WriteHeader(500)
@@ -141,9 +159,18 @@ func (a *adminServer) journal(w http.ResponseWriter, r *http.Request, c config) 
 	}
 	if !c.on("privacy") && c.on("maps") {
 		a.places.restore(data[id])
+		if c.on("addressCache") {
+			restoreStops(c.store, data[id], time.Now())
+		}
 	}
 	var list []historicalDrive
 	search := strings.ToLower(strings.TrimSpace(q.Get("search")))
+	matches := map[int]bool{}
+	for _, raw := range strings.Split(q.Get("matches"), ",") {
+		if id, e := strconv.Atoi(raw); e == nil && id > 0 {
+			matches[id] = true
+		}
+	}
 	stars := map[int]bool{}
 	for _, part := range strings.Split(q.Get("stars"), ",") {
 		if n, e := strconv.Atoi(part); e == nil {
@@ -154,7 +181,7 @@ func (a *adminServer) journal(w http.ResponseWriter, r *http.Request, c config) 
 		if s.start.Before(period.start) || detail != 0 && s.id != detail {
 			continue
 		}
-		if search != "" && !strings.Contains(strings.ToLower(s.origin+" "+s.destination+" "+s.start.In(c.reportZone).Format(time.DateOnly)), search) {
+		if search != "" && !matches[s.id] && !strings.Contains(strings.ToLower(s.origin+" "+s.destination+" "+s.start.In(c.reportZone).Format(time.DateOnly)), search) {
 			continue
 		}
 		switch q.Get("filter") {
@@ -173,6 +200,33 @@ func (a *adminServer) journal(w http.ResponseWriter, r *http.Request, c config) 
 		}
 		list = append(list, s.historicalDrive)
 	}
+	if near > 0 {
+		best := 301.0
+		var match []historicalDrive
+		for _, d := range list {
+			if delta := math.Abs(float64(d.end.Unix() - near)); delta < best {
+				match = []historicalDrive{d}
+				best = delta
+			}
+		}
+		list = match
+	}
+	days := map[string]*daySummary{}
+	for _, d := range list {
+		day := d.start.In(c.reportZone).Format(time.DateOnly)
+		if days[day] == nil {
+			days[day] = &daySummary{Day: day}
+		}
+		v := days[day]
+		v.Drives++
+		v.KM += d.distance.Float64
+		v.Minutes += d.end.Sub(d.start).Minutes()
+		if validTripMetric(d.energy) {
+			v.KWh += d.energy.Float64
+		} else {
+			v.Missing++
+		}
+	}
 	slices.Reverse(list)
 	total := len(list)
 	if detail > 0 && total != 1 {
@@ -181,12 +235,19 @@ func (a *adminServer) journal(w http.ResponseWriter, r *http.Request, c config) 
 	}
 	page, _ := strconv.Atoi(q.Get("page"))
 	start := min(total, max(0, min(page, total))*8)
-	list = list[start:min(start+8, total)]
+	size := 8
+	if q.Get("latest") == "1" {
+		size = 1
+	}
+	list = list[start:min(start+size, total)]
 	if len(list) > 0 && loadDriveTraces(ctx, a.db, list) != nil {
 		w.WriteHeader(500)
 		return
 	}
-	a.places.resolve(ctx, c, list)
+	deferred := r.Method == "GET" && q.Get("quick") == "1" && c.on("maps") && !c.on("privacy") && c.mapStyle.amap != nil
+	if !deferred {
+		a.places.resolve(ctx, c, list)
+	}
 	if !c.on("privacy") && c.current().on("privacy") {
 		w.WriteHeader(http.StatusForbidden)
 		return
@@ -223,7 +284,7 @@ func (a *adminServer) journal(w http.ResponseWriter, r *http.Request, c config) 
 		if detail > 0 {
 			row.metrics(trace)
 			if !c.on("privacy") {
-				row.Comparison = compareDrive(ctx, a.db, id, &tripMetrics{driveID: d.id, startAt: d.start, endAt: d.end, distance: &row.KM, energy: row.Energy})
+				row.Comparison = compareDrive(ctx, a.db, id, &tripMetrics{driveID: d.id, startAt: d.start, endAt: d.end, distance: &row.KM, energy: row.Energy}, &row.Mean)
 			}
 		}
 		if c.on("maps") {
@@ -250,7 +311,7 @@ func (a *adminServer) journal(w http.ResponseWriter, r *http.Request, c config) 
 		}
 		result = append(result, row)
 	}
-	json.NewEncoder(w).Encode(map[string]any{"rows": result, "total": total})
+	json.NewEncoder(w).Encode(map[string]any{"rows": result, "total": total, "days": days, "deferred": deferred})
 }
 
 func (row *journeyRow) metrics(t tripMap) {

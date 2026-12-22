@@ -223,6 +223,8 @@ func run(ctx context.Context, cfg config, destination feishu) error {
 		}
 		return vehicles, health.healthy(healthMQTT)
 	}
+	background.Add(1)
+	go func() { defer background.Done(); runActivities(ctx, cfg, snapshots) }()
 	cycles := make(chan vehicleSnapshot, 32)
 	background.Add(1)
 	go func() { defer background.Done(); runAnalysis(ctx, cfg, db, snapshots, cycles) }()

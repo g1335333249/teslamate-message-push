@@ -224,6 +224,10 @@ GRANT SELECT ON TABLE public.geofences, public.addresses TO teslamate_report;
 
 [行迹 · iOS 客户端](ios/README.md)使用 SwiftUI 展示动态车库、行程时间轴、能耗和电池分析、费用和车辆养护。更新服务后在管理页「移动端」配置相关开关。支持钥匙串自动登录、设备身份验证和交互地图。已有 HTTPS 管理后台即可连接，手机无需连接数据库。通过 [GitHub Actions](https://github.com/g1335333249/teslamate-message-push/actions/workflows/ios.yml) 构建真机 IPA，默认未签名，可手动配置 Ad Hoc 签名。
 
+## 行迹 1.5
+
+更新服务器后再安装同版本 iOS 客户端。新增的移动端功能通过管理页开关控制，设备同步、地址持久缓存和后台实时活动默认关闭。详见[升级、计费及隐私说明](ios/README.md)。
+
 ## 自托管管理页
 
 在「费用账本 → 充电明细」选择未记账的充电记录，点击「补录」。可以填总金额，也可以填每 kWh 单价（最多 6 位小数）。单价默认乘以用电量，也可改用充入量。只有充入量可用时自动选用它，没有有效电量时只能填总金额。两种方式都按四舍五入到分的合计入账，不修改 TeslaMate。iOS 1.1 还支持保存单价和附加费用、批量补录及周期记账。

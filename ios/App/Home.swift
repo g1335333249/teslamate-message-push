@@ -3,6 +3,7 @@ import Charts
 
 struct MainTabs: View {
     @EnvironmentObject var garage: Garage
+    @ObservedObject private var bridge = Bridge.shared
     @AppStorage("tab") private var tab = 0
     var body: some View {
         TabView(selection: $tab) {
@@ -16,6 +17,10 @@ struct MainTabs: View {
             NavigationStack { Management() }
                 .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }.tag(3)
         }
+        .onChange(of:bridge.event?.id,initial:true){_,_ in
+            if let event=bridge.event,garage.overview?.cars.contains(where:{$0.id==event.car})==true {garage.select(event.car)}
+        }
+        .sheet(item:$bridge.event){event in EventDestination(event:event)}
     }
 }
 
@@ -23,6 +28,7 @@ struct Home: View {
     @EnvironmentObject var garage: Garage
     @AppStorage("panels") var order = "车况,趋势,总结"
     @AppStorage("hiddenPanels") var hidden = ""
+    @AppStorage("quickOrder") private var shortcuts = QuickActions.order
     private var online: Bool { garage.overview?.connected == true && garage.notice == nil }
     var body: some View {
         ScrollView {
@@ -48,12 +54,8 @@ struct Home: View {
                             Label(plan.name+"已到期 · 查看养护计划",systemImage:"clock.badge.exclamationmark").foregroundStyle(.orange)
                         }
                     }
-                    HStack(spacing: 6) {
-                        Shortcut(name: "行程", icon: "point.topleft.down.to.point.bottomright.curvepath", command: "最近行程")
-                        Shortcut(name: "定位", icon: "location.fill", command: "查位置")
-                        Shortcut(name: "胎压", icon: "gauge.with.dots.needle.33percent", command: "查胎压")
-                        Shortcut(name: "充电", icon: "bolt.fill", command: "查充电")
-                    }.padding(.vertical, 3)
+                    QuickActions(names: shortcuts)
+                    if garage.enabled("mobile") { TodayDrive() }
                     ForEach(order.components(separatedBy:","),id:\.self) { item in
                     if !hidden.contains(item) {
                     if item=="车况" {
@@ -102,7 +104,10 @@ struct Shortcut: View {
         NavigationLink {
             switch name {
             case "行程": Journal()
-            case "胎压","定位": VehicleCare()
+            case "胎压": VehicleCare()
+            case "定位": ParkingDesk()
+            case "充电": Ledger(initial: 1)
+            case "记账": Ledger(initial: 0, add: true)
             default: QueryView(name:command)
             }
         } label: {

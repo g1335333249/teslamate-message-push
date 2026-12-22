@@ -8,7 +8,7 @@ struct LiveState: Codable {
     let tires: [Double?]?
     let power, amps, volts, added, electric, distance, energy, lostKM: Double?
     let target, loss: Int?
-    let finish, since, place, fixAt, destination: String?
+    let tiresAt, finish, since, place, fixAt, destination: String?
     let remaining, minutes, arrival: Double?
     let fix: [Double]?
     let path: [Sample]?
@@ -59,11 +59,20 @@ struct Cockpit: View {
                 Text(digits(car.range,0)).font(.system(.title,design:.rounded,weight:.medium))
                 Text("km").foregroundStyle(.secondary)
             }.monospacedDigit()
-            ProgressView(value: Double(car.battery ?? 0),total:100).tint(tint)
+            GeometryReader { frame in
+                Capsule().fill(.white.opacity(0.14)).overlay(alignment: .leading) {
+                    Capsule().fill(LinearGradient(colors: [tint.opacity(0.55), tint], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: frame.size.width * CGFloat(min(100,max(0,car.battery ?? 0))) / 100)
+                }
+            }.frame(height: 7)
+            if let battery = car.battery, let predicted = garage.realRange(battery) {
+                Text("按近 7 天能耗估算可行驶约 \(digits(predicted,0)) km").font(.caption)
+            }
             if charging { chargingPanel }
             else if driving { drivingPanel }
             else {
                 VehicleArtwork(finish: profile.finish).equatable()
+                    .background { if car.sentry == true { SentryHalo() } }
                 HStack {
                     Label(live.place?.isEmpty == false ? live.place! : "停车详情",systemImage:"parkingsign.circle.fill")
                     Spacer()
@@ -73,6 +82,14 @@ struct Cockpit: View {
                     Text("停车掉电 \(loss)%  ·  续航减少 \(digits(live.lostKM)) km").font(.caption)
                 }
             }
+            if let issue = live.issues?.first ?? (car.locked == false && !driving ? "车辆未锁，请确认" : nil) {
+                Label(issue, systemImage: "exclamationmark.triangle.fill").font(.subheadline.bold()).foregroundStyle(.orange)
+            }
+            HStack {
+                if let at = live.fixAt?.instant { Text("定位 \(Text(at,style:.relative))前") }
+                Spacer()
+                if let at = live.tiresAt?.instant { Text("胎压 \(Text(at,style:.relative))前") }
+            }.font(.caption2).opacity(0.8)
             Divider().overlay(.white.opacity(0.18))
             HStack {
                 Label(car.locked.map { $0 ? "已锁车" : "未锁车" } ?? "锁未知",systemImage:car.locked == true ? "lock.fill":"lock.open")
@@ -111,9 +128,13 @@ struct Cockpit: View {
             Spacer()
             Text(live.finish.map { "预计 " + String($0.timestamp.suffix(5)) + " 完成" } ?? "等待充电估时")
         }.font(.subheadline)
+        if garage.enabled("chargeCharts") {
+            LiveChargeGraph(fallback:powers)
+        } else {
         Chart(powers.indices,id:\.self) { i in
             LineMark(x:.value("采样",i),y:.value("功率",powers[i])).foregroundStyle(tint)
         }.chartXAxis(.hidden).chartYAxis(.hidden).frame(height:64).accessibilityLabel("最近充电功率")
+        }
         HStack {
             Metric(label:"功率",value:digits(live.power),unit:"kW")
             Metric(label:"电压",value:digits(live.volts,0),unit:"V")

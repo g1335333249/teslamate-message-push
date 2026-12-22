@@ -40,6 +40,7 @@ func appleRegister(w http.ResponseWriter, r *http.Request, c config) {
 	var err error
 	if !d.Enable {
 		err = removeExtra(c.store, key)
+		_ = removeExtra(c.store, "activity/"+d.ID)
 	} else {
 		if !c.on("applePush") || d.Car <= 0 || len(c.carIDs) > 0 && !c.carIDs[d.Car] {
 			w.WriteHeader(403)
@@ -153,7 +154,7 @@ func sendApple(ctx context.Context, c config, n queuedNotification) {
 	if title == "" {
 		title = "车辆事件"
 	}
-	raw, _ := json.Marshal(map[string]any{"aps": map[string]any{"alert": map[string]string{"title": "行迹 · " + title, "body": fmt.Sprintf("车辆 #%d · %s", n.CarID, n.At.In(c.reportZone).Format("01-02 15:04"))}, "sound": "default"}})
+	raw, _ := json.Marshal(map[string]any{"car": n.CarID, "kind": n.Kind, "day": n.At.In(c.reportZone).Format(time.DateOnly), "time": n.At.Unix(), "aps": map[string]any{"alert": map[string]string{"title": "行迹 · " + title, "body": fmt.Sprintf("车辆 #%d · %s", n.CarID, n.At.In(c.reportZone).Format("01-02 15:04"))}, "sound": "default"}})
 	for _, d := range devices {
 		if !d.Until.After(time.Now()) {
 			_ = removeExtra(c.store, "apple/"+d.ID)

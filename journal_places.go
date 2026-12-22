@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	bolt "go.etcd.io/bbolt"
 	"log"
 	"sync"
 	"time"
@@ -106,8 +109,47 @@ func (p *journalPlaces) resolve(ctx context.Context, c config, drives []historic
 					p.names[stop.key] = address
 				}
 				p.mu.Unlock()
+				if cfg := c.current(); cfg.on("addressCache") && !cfg.on("privacy") && cfg.store != nil {
+					for _, item := range pending[point] {
+						if err := putExtra(cfg.store, item.key.storeKey(), cachedStop{address, time.Now().Add(90 * 24 * time.Hour)}); err != nil {
+							warn.Do(func() { log.Print("journal cache write failed") })
+						}
+					}
+				}
 			}
 		}()
 	}
 	workers.Wait()
+}
+
+type cachedStop struct {
+	Name    string
+	Expires time.Time
+}
+
+func (k journalStop) storeKey() string {
+	return fmt.Sprintf("stop/%d/%d/%d/%t", k.car, k.drive, k.at, k.end)
+}
+func restoreStops(s *usageStore, samples []driveSample, now time.Time) {
+	if s == nil {
+		return
+	}
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(extrasBucket)
+		apply := func(k journalStop, dest *string) {
+			if *dest != "" {
+				return
+			}
+			var saved cachedStop
+			if raw := b.Get([]byte(k.storeKey())); raw != nil && json.Unmarshal(raw, &saved) == nil && now.Before(saved.Expires) {
+				*dest = saved.Name
+			}
+		}
+		for i := range samples {
+			d := &samples[i]
+			apply(d.stop(false), &d.origin)
+			apply(d.stop(true), &d.destination)
+		}
+		return nil
+	})
 }

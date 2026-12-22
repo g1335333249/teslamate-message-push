@@ -119,6 +119,7 @@ type tireAlert struct {
 }
 
 type tireReading struct {
+	at       time.Time
 	pressure *float64
 	warning  bool
 	pending  bool
@@ -135,6 +136,10 @@ func (t *tireWatch) apply(field, value string, retained bool, now time.Time) {
 		switch field {
 		case "tpms_pressure_" + wheel.key:
 			reading.pressure = nonnegativeReading(value)
+			reading.at = time.Time{}
+			if !retained && reading.pressure != nil {
+				reading.at = now
+			}
 			if reading.pressure != nil && *reading.pressure == 0 {
 				reading.pressure = nil
 			}

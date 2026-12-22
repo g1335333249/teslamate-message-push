@@ -2,6 +2,22 @@ import XCTest
 @testable import Mile
 
 final class MileTests: XCTestCase {
+    func testParkingFreeWindowAndCap() {
+        var note=ParkingNote()
+        note.free="30";note.hourly="6";note.cap="10"
+        XCTAssertEqual(note.estimate(1800),0)
+        XCTAssertEqual(note.estimate(1801),6)
+        XCTAssertEqual(note.estimate(5401),10)
+        note.hourly="-1"
+        XCTAssertNil(note.estimate(1200))
+    }
+    func testLegacyChargeAndStatus() throws {
+        let old=Data(#"{"ID":4,"Date":"2026-12-11","Station":"A","Home":false,"Manual":false}"#.utf8)
+        let b=try JSONDecoder().decode(Finance.Bill.self,from:old)
+        XCTAssertNil(b.Minutes)
+        XCTAssertNil(b.EndAt)
+    }
+
     @MainActor func testMapProjectionOnlyAtDisplay() throws {
         let beijing = [39.916527, 116.397128]
         let map = MapCoordinates(correct: true)

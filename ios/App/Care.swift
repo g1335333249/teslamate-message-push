@@ -11,6 +11,7 @@ struct CarePlan:Identifiable,Codable {
     var note=""
     var byDate=true
     var done=false
+    var accounted:Bool?
     var reminder:String {"care."+id.uuidString}
     func due(_ km:Double?)->Bool{
         (byDate && deadline<=Date()) || (Double(mileage).map{(km ?? -1)>=$0} ?? false)
@@ -22,6 +23,7 @@ struct VehicleCare:View {
     @EnvironmentObject var garage:Garage
     @State var profile=VehicleProfile()
     @State var draft:CarePlan?
+    @State private var billing:CarePlan?
     @State private var history = TireHistory()
     private var trendKey: String? {
         guard garage.enabled("tireTrend"), garage.selected > 0, let now = garage.overview?.now else { return nil }
@@ -79,6 +81,7 @@ struct VehicleCare:View {
                 }
             }
             Section("停车助手"){
+                NavigationLink("车位、停车费与找车"){ParkingDesk()}
                 let live=garage.car?.live
                 if garage.car?.state != "driving", let p = live?.fix,
                    let coord = MapCoordinates(correct: correctMap).point(p) {
@@ -88,10 +91,10 @@ struct VehicleCare:View {
                     .id([coord.latitude, coord.longitude])
                     .frame(height: 172)
                     Text((live?.place ?? "")+" · "+(live?.fixAt?.timestamp ?? "定位时间未知")).font(.caption)
-                    Button("步行导航到车辆"){
+                    if garage.enabled("navigate") { Button("步行导航到车辆"){
                         let car=MKMapItem(placemark:MKPlacemark(coordinate:coord))
                         car.name="停车位置";car.openInMaps(launchOptions:[MKLaunchOptionsDirectionsModeKey:MKLaunchOptionsDirectionsModeWalking])
-                    }
+                    } }
                 } else { NavigationLink("查询最新位置"){QueryView(name:"查位置")} }
                 NavigationLink("本次停车与哨兵"){QueryView(name:"查停车")}
             }
@@ -106,6 +109,11 @@ struct VehicleCare:View {
             }
             Section("保养与保险 · 本机"){
                 Button("新建提醒",systemImage:"plus.circle"){draft=CarePlan()}
+                ForEach(plans.filter{$0.done && $0.accounted != true && (ChargeCost.total($0.amount) ?? 0)>0}) { plan in
+                    if garage.enabled("ledger") {
+                        Button("将"+plan.name+"记入账本 · ¥"+plan.amount){billing=plan}
+                    }
+                }
                 ForEach(plans.sorted{$0.deadline<$1.deadline}){ plan in
                     Button { draft=plan } label:{
                         VStack(alignment:.leading){
@@ -133,6 +141,11 @@ struct VehicleCare:View {
         }
         .onAppear { profile = garage.profile }
         .onChange(of:profile){_,new in garage.store("profile",new)}
+        .sheet(item:$billing){plan in
+            RecordExpense(entry:Expense(Day:garage.today,Category:plan.name=="保险续保" ? "保险":"保养",Note:plan.name,Amount:ChargeCost.total(plan.amount) ?? 0)){
+                var updated=plan;updated.accounted=true;put(updated)
+            }.privacyShield()
+        }
         .sheet(item:$draft){ plan in PlanEditor(plan:plan){put($0)}.privacyShield() }
     }
 }
@@ -148,7 +161,7 @@ struct PlanEditor:View {
             Form{
                 Picker("项目",selection:$plan.name){ForEach(["轮胎换位","空调滤芯","雨刮器","制动液","保险续保","其他"],id:\.self){Text($0)}}
                 TextField("备注",text:$plan.note)
-                TextField("费用（元，仅作记录）",text:$plan.amount).keyboardType(.decimalPad)
+                TextField("费用（元，完成后可转入账本）",text:$plan.amount).keyboardType(.decimalPad)
                 Toggle("按日期提醒",isOn:$plan.byDate)
                 if plan.byDate {DatePicker("提醒时间",selection:$plan.deadline)}
                 TextField("目标总里程 km（选填）",text:$plan.mileage).keyboardType(.numberPad)

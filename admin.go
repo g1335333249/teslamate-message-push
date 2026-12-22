@@ -124,6 +124,10 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch op {
 	case "GET /admin/api/navigation":
 		a.mobileNavigation(w, r, cfg)
+	case "GET /admin/api/personal", "POST /admin/api/personal":
+		personalAPI(w, r, cfg)
+	case "POST /admin/api/activity":
+		a.activityRegister(w, r, cfg)
 	case "POST /admin/api/apple":
 		appleRegister(w, r, cfg)
 	case "GET /admin/api/system":

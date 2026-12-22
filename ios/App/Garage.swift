@@ -6,6 +6,7 @@ final class Garage: ObservableObject {
     @Published private(set) var overview: Overview?
     @Published private(set) var week: [WeekDay] = []
     @Published private(set) var client: AdminClient?
+    @Published var revision=0
     @Published var selected = 0
     @Published var busy = false
     @Published var error: String?
@@ -101,6 +102,16 @@ final class Garage: ObservableObject {
         Bridge.shared.update(self)
     }
 
+    var refreshSeconds: Int {
+        if notice != nil || overview?.connected != true { return 20 }
+        switch car?.state {
+        case "driving": return 5
+        case "charging": return 10
+        case "asleep", "suspended": return 90
+        default: return 30
+        }
+    }
+
     func refresh(force: Bool = false) async {
         guard let service = client, !refreshing, !locked else { return }
         refreshing = true
@@ -109,6 +120,7 @@ final class Garage: ObservableObject {
             let value: Overview = try await service.read("overview")
             guard service === client else { return }
             apply(value)
+            if force { revision += 1 }
             notice = nil
             if force || Date().timeIntervalSince(lastWeek) > 180 { await refreshWeek() }
         } catch {
@@ -123,6 +135,7 @@ final class Garage: ObservableObject {
             let value: [WeekDay] = try await service.read("week", ["car":String(id)])
             guard id == selected, client === service else { return }
             week = value
+            Bridge.shared.update(self)
             lastWeek = Date()
         } catch {
             if !Task.isCancelled, id == selected, service === client { notice = error.localizedDescription }
@@ -191,7 +204,7 @@ final class Garage: ObservableObject {
     func unlock() async {
         guard locked, await verify(), locked else { return }
         locked = false
-        if overview == nil { await restore() }
+        if overview == nil { await restore() } else { await refresh() }
     }
 }
 
@@ -210,8 +223,9 @@ struct MileApp: App {
                         .task(id: garage.selected) { await garage.refreshWeek() }
                         .task(id: phase) {
                             guard phase == .active else { return }
+                            await garage.refresh()
                             while !Task.isCancelled {
-                                try? await Task.sleep(for: .seconds(10))
+                                try? await Task.sleep(for: .seconds(garage.refreshSeconds))
                                 guard !Task.isCancelled else { return }
                                 await garage.refresh()
                             }

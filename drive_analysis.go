@@ -78,7 +78,14 @@ func routeIdentity(d historicalDrive) string {
 	}
 	return a + "-" + b
 }
-func compareDrive(ctx context.Context, db *sql.DB, id int, m *tripMetrics) string {
+
+type routeMean struct {
+	Count                           int
+	Minutes, Speed                  float64
+	Energy, Efficiency, Achievement *float64
+}
+
+func compareDrive(ctx context.Context, db *sql.DB, id int, m *tripMetrics, output ...*routeMean) string {
 	w := reportWindow{start: m.startAt.AddDate(0, 0, -90), end: m.endAt}
 	data, err := readSamples(ctx, db, w, map[int]bool{id: true}, false, false)
 	if err != nil {
@@ -133,6 +140,26 @@ func compareDrive(ctx context.Context, db *sql.DB, id int, m *tripMetrics) strin
 			}
 		}
 		avg := duration / time.Duration(len(matched))
+		if len(output) > 0 {
+			r := output[0]
+			r.Count = len(matched)
+			r.Minutes = avg.Minutes()
+			if duration > 0 {
+				r.Speed = hist.km / duration.Hours()
+			}
+			if hist.pairedKM > 0 {
+				x := 1000 * hist.pairedEnergy / hist.pairedKM
+				r.Efficiency = &x
+			}
+			if hist.pairedKM == hist.km && hist.km > 0 {
+				x := hist.pairedEnergy / float64(r.Count)
+				r.Energy = &x
+			}
+			if loss > 0 {
+				x := 100 * dist / loss
+				r.Achievement = &x
+			}
+		}
 		delta := m.endAt.Sub(m.startAt) - avg
 		lines = append(lines, fmt.Sprintf("同向路线近 %d 次 · 平均 %s · 本次 %+.1f 分钟", len(matched), durationLabel(avg), delta.Minutes()))
 		var fields []string

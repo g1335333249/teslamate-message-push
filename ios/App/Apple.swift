@@ -14,8 +14,18 @@ struct StatusIntent:AppIntent {
         return .result(dialog:"\(response)")
     }
 }
+struct BatteryIntent:AppIntent {
+    static var title:LocalizedStringResource="查询车辆电量"
+    static var authenticationPolicy:IntentAuthenticationPolicy = .requiresAuthentication
+    func perform()async throws->some IntentResult & ProvidesDialog {
+        let s=Status.saved
+        let text=s == .empty ? s.state : "电量 "+s.battery+"，续航 "+s.range+"，"+s.stamp
+        return .result(dialog:"\(text)")
+    }
+}
 struct MileShortcuts:AppShortcutsProvider {
     static var appShortcuts:[AppShortcut] {
+        AppShortcut(intent:BatteryIntent(),phrases:["用\(.applicationName)查电量"],shortTitle:"查询电量",systemImageName:"battery.75percent")
         AppShortcut(intent:StatusIntent(),phrases:["用\(.applicationName)查车况","查看\(.applicationName)剩余电量"],shortTitle:"查询车况",systemImageName:"bolt.car")
     }
 }
@@ -28,7 +38,18 @@ final class QuickScene:NSObject,UIWindowSceneDelegate {
         UserDefaults.standard.set(Int(shortcutItem.type) ?? 0,forKey:"tab");completionHandler(true)
     }
 }
-@MainActor final class MileDelegate:NSObject,UIApplicationDelegate {
+@MainActor final class MileDelegate:NSObject,UIApplicationDelegate,UNUserNotificationCenterDelegate {
+    func application(_ application:UIApplication,didFinishLaunchingWithOptions launchOptions:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool {
+        UNUserNotificationCenter.current().delegate=self
+        return true
+    }
+    nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler completionHandler:@escaping ()->Void){
+        let info=response.notification.request.content.userInfo
+        if let car=info["car"] as? Int,let kind=info["kind"] as? String,let day=info["day"] as? String,let time=info["time"] as? Int {
+            Task{@MainActor in Bridge.shared.event=EventLink(car:car,kind:kind,day:day,time:time)}
+        }
+        completionHandler()
+    }
     func application(_ application:UIApplication,configurationForConnecting connectingSceneSession:UISceneSession,options:UIScene.ConnectionOptions)->UISceneConfiguration {
         let config=UISceneConfiguration(name:nil,sessionRole:connectingSceneSession.role)
         config.delegateClass=QuickScene.self;return config
@@ -50,7 +71,23 @@ final class QuickScene:NSObject,UIWindowSceneDelegate {
     var registeredAt=Date.distantPast
     var retryAfter=Date.distantPast
     var latest:Data?
+    @Published var event:EventLink?
     var activity:Activity<DriveActivity>?
+    private var listener:Task<Void,Never>?
+    private weak var activityClient:AdminClient?
+    func watch(_ current:Activity<DriveActivity>, _ client:AdminClient) {
+        activityClient=client
+        listener?.cancel()
+        listener=Task {
+            for await token in current.pushTokenUpdates {
+                guard !Task.isCancelled,self.activity?.id==current.id else{return}
+                do {
+                    let payload=try JSONSerialization.data(withJSONObject:["ID":installation(),"Car":current.attributes.car,"Mode":current.attributes.mode,"Token":token.map{String(format:"%02x",$0)}.joined()])
+                    _=try await client.data("activity",body:payload)
+                } catch {errorMessage("实时活动后台更新注册失败，请检查 APNs 配置。")}
+            }
+        }
+    }
     var wantsActivity=false
     var bound=""
     var posting=false
@@ -89,10 +126,16 @@ final class QuickScene:NSObject,UIWindowSceneDelegate {
         transfer()
     }
     func clear(){
+        event=nil
         bound="";publish(.empty);stop()
     }
     func stop(){
         wantsActivity=false
+        listener?.cancel();listener=nil
+        if let service=activityClient,let payload=try? JSONSerialization.data(withJSONObject:["ID":installation()]){
+            Task{_=try? await service.data("activity",body:payload)}
+        }
+        activityClient=nil
         if let current=activity{Task{await current.end(nil,dismissalPolicy:.immediate)}}
         activity=nil
     }
@@ -102,7 +145,11 @@ final class QuickScene:NSObject,UIWindowSceneDelegate {
         let moving=car.state=="driving",charging=car.state=="charging"
         let active=snapshot.connected && !car.offline
         let text=charging ? digits(live?.power)+" kW · 已充 "+digits(live?.added)+" kWh":moving ? digits(car.speed,0)+" km/h · "+digits(live?.distance)+" km":""
-        let value=Status(state:active ? car.status:"历史快照",battery:(car.battery.map(String.init) ?? "—")+"%",range:digits(car.range,0)+" km",lock:car.locked.map{$0 ? "已锁":"未锁"} ?? "锁未知",sentry:car.sentry.map{$0 ? "哨兵开":"哨兵关"} ?? "",detail:text,stamp:String(snapshot.now.timestamp.suffix(11))+" 同步")
+        var value=Status(state:active ? car.status:"历史快照",battery:(car.battery.map(String.init) ?? "—")+"%",range:digits(car.range,0)+" km",lock:car.locked.map{$0 ? "已锁":"未锁"} ?? "锁未知",sentry:car.sentry.map{$0 ? "哨兵开":"哨兵关"} ?? "",detail:text,stamp:String(snapshot.now.timestamp.suffix(11))+" 同步")
+        value.finish=garage.profile.color
+        value.temperature=car.inside
+        value.week=garage.week.map{$0.KM ?? 0}
+        value.today=garage.week.last?.KM
         if lastScope != garage.scope {
             if !lastScope.isEmpty {stop()}
             published = .distantPast
@@ -114,12 +161,18 @@ final class QuickScene:NSObject,UIWindowSceneDelegate {
             else {Task{await register(garage,true)}}
         }
         if Date()>=retryAfter,!garage.local("notifications",false),!bound.isEmpty,!posting {Task{await register(garage,false)}}
+        if let a=activity,a.activityState == .ended || a.activityState == .dismissed {stop()}
         if let a=activity,a.attributes.mode != car.state || a.attributes.car != car.id {stop()}
         if wantsActivity && hasPlus && active && (moving || charging) {
             let content=ActivityContent(state:value,staleDate:Date().addingTimeInterval(90))
             if let a=activity{Task{await a.update(content)}}
             else {
-                do{activity=try Activity.request(attributes:DriveActivity(car:car.id,mode:car.state),content:content,pushType:nil)}
+                do {
+                    let remote=garage.enabled("activityPush") && garage.enabled("applePush") && garage.local("notifications",false)
+                    let instance=try Activity.request(attributes:DriveActivity(car:car.id,mode:car.state),content:content,pushType:remote ? .token:nil)
+                    activity=instance
+                    if remote,let client=garage.client {watch(instance,client)}
+                }
                 catch{errorMessage("启动实时活动失败，请检查系统权限。");stop()}
             }
         }
@@ -160,7 +213,7 @@ struct AppleOptions:View {
                     .onChange(of:activity){_,value in
                         if value {bridge.wantsActivity=true;bridge.update(garage)}else{bridge.stop()}
                     }
-                Text("增强版可用。前台更新，后台显示最后一次同步时间。").font(.caption)
+                Text("增强版可用。开启后台实时活动与 Apple 推送后，本次活动可接收服务端更新。未开启时仅前台更新。").font(.caption)
             }
             Section("车辆事件通知"){
                 Toggle("Apple 推送",isOn:$push).disabled(!bridge.hasPlus || (!garage.enabled("applePush") && !push))

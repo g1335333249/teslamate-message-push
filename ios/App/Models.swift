@@ -67,6 +67,12 @@ struct Dashboard: Decodable {
     let days: [DaySummary]
     let parking: [Parking]?
     let drains: [Drain]?
+    struct Lab:Decodable {
+        let Count:Int
+        let Source:String
+        let Start,End,Loss,MinRange,MaxRange,HighHours,LowHours:Double?
+    }
+    let lab:Lab?
     let battery: Health?
     let months, journeys: [String]?
     let temperature, speed: String?
@@ -75,7 +81,7 @@ struct Dashboard: Decodable {
 struct Expense: Codable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case recordID = "ID"
-        case Day, Category, Note, Session, Amount, Extras, Interval, Items
+        case Day, Category, Note, Session, Amount, Extras, Interval, Items, Trip
     }
 
     var id: String { recordID + Category + String(Session) }
@@ -88,6 +94,7 @@ struct Expense: Codable, Identifiable {
     var Extras:Fees?
     var Interval:Int?
     var Items:[Expense]?
+    var Trip:Int?
 }
 
 struct Fees:Codable {
@@ -95,11 +102,15 @@ struct Fees:Codable {
     let Basis,Rate:String
 }
 struct Finance: Decodable {
+    let AllKM,AllTotal:Double?
+    let Unpriced:Int?
     let Fuel:Double?
     let Monthly:[String:Double]?
     let Rules:[Expense]?
     struct Bill: Decodable {
         let ID: Int
+        var EndAt:Int? = nil
+        var Minutes:Double? = nil
         let Date, Station: String
         let Added, Used, Cost, Peak: Double?
         let Manual, Home: Bool

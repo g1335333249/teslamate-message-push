@@ -33,6 +33,20 @@ func (a *adminServer) dashboard(w http.ResponseWriter, r *http.Request, c config
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	if raw := r.URL.Query().Get("curve"); raw != "" {
+		session, e := strconv.Atoi(raw)
+		if !c.on("chargeCharts") || !c.on("mobile") || a.db == nil || e != nil || session < 0 {
+			w.WriteHeader(400)
+			return
+		}
+		trace, e := loadChargeTrace(ctx, a.db, id, session, c.reportZone)
+		if e != nil {
+			w.WriteHeader(500)
+			return
+		}
+		json.NewEncoder(w).Encode(trace)
+		return
+	}
 	if raw := r.URL.Query().Get("session"); raw != "" {
 		session, e := strconv.Atoi(raw)
 		if !c.on("chargeCharts") || e != nil || a.db == nil {
@@ -226,6 +240,9 @@ func (a *adminServer) dashboard(w http.ResponseWriter, r *http.Request, c config
 			c.carIDs = map[int]bool{id: true}
 			if trends, e := readBatteryTrends(ctx, a.db, reportWindow{start: period.start, end: cutoff}, c); e == nil {
 				b := trends[id]
+				if c.on("batteryLab") {
+					result["lab"] = labSummary(ctx, a.db, id, reportWindow{start: period.start, end: cutoff}, b)
+				}
 				if b.capacity.Valid {
 					result["capacity"] = b.capacity.Float64
 				}

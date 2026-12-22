@@ -121,6 +121,9 @@ func cleanHistory(c config, now time.Time) error {
 				case bytes.Equal(bucket, deliveryBucket):
 					var r deliveryRecord
 					stale = json.Unmarshal(v, &r) == nil && r.Status != "重试中" && r.Updated.Before(before)
+				case strings.HasPrefix(key, "stop/"):
+					var r cachedStop
+					stale = json.Unmarshal(v, &r) == nil && !now.Before(r.Expires)
 				case strings.HasPrefix(key, "once/"), strings.HasPrefix(key, "seen/"):
 					n, e := strconv.ParseInt(string(v), 10, 64)
 					stale = e == nil && n < dedupBefore.Unix()
