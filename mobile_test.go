@@ -14,12 +14,55 @@ import (
 	"time"
 )
 
+func TestMobileTireIdentityAndFreshness(t *testing.T) {
+	at := time.UnixMilli(1760000000123)
+	var v vehicleSnapshot
+	v.tires.apply("tpms_pressure_fl", "2.64", true, at)
+	v.tires.apply("tpms_pressure_fr", "2.71", false, at)
+	v.tires.apply("tpms_soft_warning_rl", "true", false, at)
+	v.tires.apply("tpms_pressure_rr", "2.88", false, at.Add(-time.Minute))
+	p := defaults()
+	m := mobileSnapshot(config{prefs: &p, reportZone: time.UTC}, v, at)
+	times := m["tireTimes"].([4]*int64)
+	if times[0] != nil || *times[1] != at.UnixMilli() || times[2] != nil || *times[3] != at.Add(-time.Minute).UnixMilli() {
+		t.Fatal("per-wheel timestamps lost or retained data marked fresh")
+	}
+	if m["tireWarnings"].([4]bool) != [4]bool{false, false, true, false} {
+		t.Fatal("warning assigned to wrong tire")
+	}
+}
+
+func TestInstrumentPowerIndependentOfMapSimplification(t *testing.T) {
+	p := defaults()
+	p.Flags["maps"] = true
+	p.Flags["privacy"] = false
+	now := time.UnixMilli(1760000000123)
+	points := make([]tripPoint, 1001)
+	for i := range points {
+		kw := float64(i) - 990
+		points[i] = tripPoint{At: now.Add(time.Duration(i-1000) * time.Second).UnixMilli(), Power: &kw}
+	}
+	points[995].Gap = true
+	points[997].Power = nil
+	v := vehicleSnapshot{state: "driving", route: &tripMap{series: points}}
+	c := config{prefs: &p, reportZone: time.UTC}
+	m := mobileSnapshot(c, v, now)
+	history := m["powerHistory"].([]mobilePowerSample)
+	if len(history) != 61 || *history[0].KW != -50 || !history[55].Gap || history[57].KW != nil || *history[60].KW != 10 {
+		t.Fatal("expected one minute of signed samples with gaps")
+	}
+	p.Flags["maps"] = false
+	if _, ok := mobileSnapshot(c, v, now)["powerHistory"]; ok {
+		t.Fatal("unexpected route data")
+	}
+}
+
 func TestMobilePrivacyAndSampling(t *testing.T) {
 	p := defaults()
 	p.Flags["privacy"] = true
 	c := config{prefs: &p, reportZone: time.UTC}
 	v := vehicleSnapshot{state: "driving", route: &tripMap{started: time.Now(), series: []tripPoint{{Point: [2]float64{1, 2}}}}, fix: &coordinate{1, 2}, nav: &activeNavigation{name: "secret"}, fence: "secret"}
-	for _, key := range []string{"path", "fix", "place", "destination"} {
+	for _, key := range []string{"path", "powerHistory", "fix", "place", "destination"} {
 		if _, ok := mobileSnapshot(c, v, time.Now())[key]; ok {
 			t.Fatal(key)
 		}

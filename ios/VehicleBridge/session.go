@@ -18,6 +18,7 @@ type result struct {
 	State *snapshot
 }
 type snapshot struct {
+	Tires                         *[4]tireSample
 	DriveMS                       *int64
 	Power                         *int32
 	Range, Odometer               *float64
@@ -123,7 +124,7 @@ func (s *session) execute(ctx context.Context, r request) result {
 	if r.op == "motion" {
 		return result{OK: true, State: state}
 	}
-	for _, cat := range []vehicle.StateCategory{vehicle.StateCategoryCharge, vehicle.StateCategoryClosures, vehicle.StateCategoryClimate} {
+	for _, cat := range []vehicle.StateCategory{vehicle.StateCategoryCharge, vehicle.StateCategoryClosures, vehicle.StateCategoryClimate, vehicle.StateCategoryTirePressure} {
 		if ctx.Err() != nil || s.ctx.Err() != nil {
 			break
 		}
@@ -176,6 +177,9 @@ func readDrive(d *cs.DriveState) *snapshot {
 	return state
 }
 func (s *snapshot) merge(data *cs.VehicleData) {
+	if tires := data.GetTirePressureState(); tires != nil {
+		s.Tires = readTires(tires)
+	}
 	c := data.GetChargeState()
 	if c.GetOptionalBatteryRange() != nil {
 		s.Range = ptr(float64(c.GetBatteryRange()) * kmPerMile)

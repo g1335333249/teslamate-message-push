@@ -6,6 +6,7 @@ import Combine
 struct BLEReading: Decodable {
     let Gear, Charging: String
     let DriveMS: Int64?
+    let Tires: [InstrumentTire]?
     let Power, Range, Odometer, Remaining, Minutes, Arrival: Double?
     let Speed, Inside, Outside: Double?
     let Battery, Limit, Amps, MaxAmps: Int?

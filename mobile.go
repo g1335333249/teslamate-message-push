@@ -15,11 +15,19 @@ func mobileSnapshot(c config, v vehicleSnapshot, now time.Time) map[string]any {
 	ch := v.charge
 	m := map[string]any{"sensors": v.sensors, "issues": v.issues, "electric": c.prices.electric, "tires": []*float64{v.tires.wheels[0].pressure, v.tires.wheels[1].pressure, v.tires.wheels[2].pressure, v.tires.wheels[3].pressure}}
 	var latest time.Time
-	for _, wheel := range v.tires.wheels {
+	var tireTimes [4]*int64
+	var tireWarnings [4]bool
+	for i, wheel := range v.tires.wheels {
+		tireWarnings[i] = wheel.warning
+		if wheel.pressure != nil && !wheel.at.IsZero() {
+			ms := wheel.at.UnixMilli()
+			tireTimes[i] = &ms
+		}
 		if wheel.pressure != nil && wheel.at.After(latest) {
 			latest = wheel.at
 		}
 	}
+	m["tireTimes"], m["tireWarnings"] = tireTimes, tireWarnings
 	if !latest.IsZero() {
 		m["tiresAt"] = latest.In(c.reportZone)
 	}
@@ -70,9 +78,31 @@ func mobileSnapshot(c config, v vehicleSnapshot, now time.Time) map[string]any {
 		}
 		if place {
 			m["path"] = thinTrace(r.series, 140)
+			m["powerHistory"] = recentPower(r.series, now)
 		}
 	}
 	return m
+}
+
+type mobilePowerSample struct {
+	Time int64    `json:"time"`
+	KW   *float64 `json:"kw"`
+	Gap  bool     `json:"gap"`
+}
+
+// Use the original recent intervals, not the simplified map polyline.
+// Keep missing samples and explicit gaps so charts never bridge a disconnect.
+func recentPower(series []tripPoint, now time.Time) []mobilePowerSample {
+	cutoff := now.Add(-time.Minute).UnixMilli()
+	start := len(series)
+	for start > 0 && len(series)-start < 240 && series[start-1].At >= cutoff {
+		start--
+	}
+	out := make([]mobilePowerSample, 0, len(series)-start)
+	for _, point := range series[start:] {
+		out = append(out, mobilePowerSample{Time: point.At, KW: point.Power, Gap: point.Gap})
+	}
+	return out
 }
 
 // Use largest-triangle-three-buckets on the map plane. Fixed strides cut

@@ -34,6 +34,14 @@ struct BluetoothControl: View {
     @State private var vin = ""
     @State private var pending: CarAction?
 
+    @AppStorage private var autoInstruments: Bool
+
+    init(name: String, scope: String) {
+        self.name = name
+        self.scope = scope
+        _autoInstruments = AppStorage(wrappedValue: false, "instruments.auto." + scope)
+    }
+
     private var validVIN: Bool {
         vin.range(of: "^[A-HJ-NPR-Z0-9]{17}$", options: .regularExpression) != nil
     }
@@ -61,6 +69,9 @@ struct BluetoothControl: View {
         .onChange(of: car.phase) { _, phase in
             pending = nil
             if phase != .idle { vin = "" }
+            if phase == .verified, autoInstruments, scene == .active, !garage.locked {
+                car.showInstruments(true)
+            }
         }
         .onChange(of: pending?.id) { _, value in car.confirming(value != nil) }
         .alert(item: $pending) { action in
@@ -80,6 +91,12 @@ struct BluetoothControl: View {
                         .font(.headline).padding(.vertical, 6).frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).disabled(car.busy)
                 status(state)
+            }
+            Panel {
+                Toggle("验证后自动进入仪表盘", isOn: $autoInstruments)
+                    .font(.subheadline.weight(.medium))
+                Text("仅对这辆车生效。手动连接并验证钥匙后自动打开，退出后本次连接不会再次弹出。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         } trailing: {
             if car.phase == .idle { setup }

@@ -31,6 +31,10 @@ jobs:
         with:
           go-version: '1.26.x'
           cache-dependency-path: ios/VehicleBridge/go.sum
+      - name: Check tire and power history logic
+        run: |
+          swiftc -parse-as-library ios/App/InstrumentData.swift ios/ci/InstrumentChecks.swift -o "$RUNNER_TEMP/InstrumentChecks"
+          "$RUNNER_TEMP/InstrumentChecks"
       - name: Install XcodeGen
         run: command -v xcodegen || brew install xcodegen
         env:

@@ -6,6 +6,9 @@ struct LiveState: Codable {
     let sensors: [String:Bool]?
     let issues: [String]?
     let tires: [Double?]?
+    let tireTimes: [Int64?]?
+    let tireWarnings: [Bool]?
+    let powerHistory: [PowerSample]?
     let power, amps, volts, added, electric, distance, energy, lostKM: Double?
     let target, loss: Int?
     let tiresAt, finish, since, place, fixAt, destination: String?

@@ -185,6 +185,26 @@ func TestInstrumentReadings(t *testing.T) {
 	}
 }
 
+func TestTireState(t *testing.T) {
+	now := time.UnixMilli(1760000000123)
+	seen := timestamppb.New(now.Add(-time.Hour))
+	var s snapshot
+	s.merge(&cs.VehicleData{TirePressureState: &cs.TirePressureState{
+		Timestamp:                  timestamppb.New(now),
+		OptionalTpmsPressureFl:     &cs.TirePressureState_TpmsPressureFl{TpmsPressureFl: 2.51},
+		OptionalTpmsPressureRr:     &cs.TirePressureState_TpmsPressureRr{TpmsPressureRr: 2.75},
+		TpmsLastSeenPressureTimeRr: seen,
+		OptionalTpmsSoftWarningFr:  &cs.TirePressureState_TpmsSoftWarningFr{TpmsSoftWarningFr: true},
+		OptionalTpmsHardWarningRl:  &cs.TirePressureState_TpmsHardWarningRl{TpmsHardWarningRl: true},
+	}})
+	if s.Tires == nil || s.Tires[0].At != nil || *s.Tires[0].Bar != 2.51 || *s.Tires[3].At != seen.AsTime().UnixMilli() || *s.Tires[3].Bar != 2.75 {
+		t.Fatal("tire pressure identity or timestamps")
+	}
+	if s.Tires[1].Bar != nil || !s.Tires[1].Warning || s.Tires[1].Hard || !s.Tires[2].Hard || !s.Tires[2].Warning || s.Tires[3].Warning {
+		t.Fatal("a warning must not require a pressure value")
+	}
+}
+
 func TestAbsentStateIsUnknown(t *testing.T) {
 	s := readDrive(nil)
 	s.merge(nil)
