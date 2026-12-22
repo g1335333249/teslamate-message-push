@@ -17,7 +17,10 @@ struct Ledger: View {
     @State private var saving = false
 
     private var query: [String:String] { garage.period.query(garage.selected) }
-    private var key: String { "\(garage.selected)-\(garage.period.from)-\(garage.period.to)" }
+    private var key: String {
+        let flags=garage.enabled("privacy") || !garage.enabled("chargePlaces")
+        return "\(garage.selected)-\(garage.period.from)-\(garage.period.to)-\(flags)"
+    }
 
     var body: some View {
         List {

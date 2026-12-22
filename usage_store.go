@@ -20,7 +20,8 @@ var (
 )
 
 type usageStore struct {
-	db *bolt.DB
+	chargingNames journalPlaces
+	db            *bolt.DB
 }
 
 func openUsageStore(dir string) (*usageStore, error) {
@@ -42,7 +43,7 @@ func openUsageStore(dir string) (*usageStore, error) {
 		db.Close()
 		return nil, err
 	}
-	return &usageStore{db}, nil
+	return &usageStore{db: db}, nil
 }
 
 func (s *usageStore) recordQuiet(item event) error {

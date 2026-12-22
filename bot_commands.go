@@ -364,6 +364,15 @@ func vehicleQueryCard(ctx context.Context, cmd botCommand, cfg config, db *sql.D
 			}
 			if cmd.name == "查充电" {
 				appendChargingProgress(&card, car, connected, now)
+				if connected && !car.offline && car.state == "charging" && showChargePlace(cfg) {
+					place := car.fence
+					if place == "" {
+						place = chargePlaceAt(ctx, db, cfg, car.id, time.Time{})
+					}
+					if showChargePlace(cfg.current()) {
+						appendChargePlace(&card, place)
+					}
+				}
 				if connected && !car.offline {
 					query, cancel := context.WithTimeout(ctx, 2*time.Second)
 					for _, line := range chargeAdvice(query, db, cfg, car, now) {

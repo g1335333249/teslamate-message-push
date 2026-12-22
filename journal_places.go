@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	bolt "go.etcd.io/bbolt"
 	"log"
 	"sync"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 // Match previously resolved addresses before filtering the journal. Never send

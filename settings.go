@@ -72,7 +72,8 @@ const fieldList = `推送与权限|FEISHU_COMMAND_HELP_ALIASES||指令别名，�
 推送与权限|access||分车权限，每行 open_id=车辆ID,车辆ID，配置后未列用户拒绝
 运维|keepDays|90|历史记录保留天数`
 const toggleList = `移动端|mobile|1|行迹动态车况与行程详情
-移动端|addressCache|0|持久保存行程地址 90 天（关闭后停止读写）
+能耗和费用|chargePlaces|1|充电地点（围栏、地址及高德补查）
+移动端|addressCache|0|持久保存行程及充电地址 90 天（关闭后停止读写）
 移动端|batteryLab|1|电池健康与充电分析
 移动端|parkingAid|1|停车照片、车位和计费
 移动端|personalSync|0|允许按车同步个人资料与收藏

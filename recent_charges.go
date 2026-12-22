@@ -28,6 +28,7 @@ ORDER BY cp.end_date DESC,cp.id DESC LIMIT 3`, sqlIDs(selected))
 		if err := rows.Scan(&s.id, &p.carID, &p.carName, &p.startGeofence, &p.startAddress, &s.start, &s.end, &s.from, &s.to, &s.startRangeKM, &s.endRangeKM, &s.added, &s.used, &s.cost); err != nil {
 			return err
 		}
+		p.id = s.id
 		s.fence = p.startGeofence
 		s.duration = s.end.Sub(s.start)
 		places = append(places, p)
@@ -40,15 +41,15 @@ ORDER BY cp.end_date DESC,cp.id DESC LIMIT 3`, sqlIDs(selected))
 		card.Elements = append(card.Elements, cardNote("暂无已结束的充电记录。"))
 		return nil
 	}
-	if !cfg.on("privacy") {
-		loadDrivePlaceNames(ctx, db, places)
-	}
+	chargeNames(ctx, db, cfg, places)
 	for i, s := range sessions {
 		if i > 0 {
 			card.Elements = append(card.Elements, cardElement{Tag: "hr"})
 		}
 		p := places[i]
-		if p.origin == "" {
+		if !showChargePlace(cfg.current()) {
+			p.origin = "地点已隐藏"
+		} else if p.origin == "" {
 			p.origin = "地点未记录"
 		}
 		card.Elements = append(card.Elements, cardElement{Tag: "div", Text: plain(displayCar(p.carID, p.carName) + " · " + p.origin)}, cardNote(cardPeriod(s.start, s.end, zone)))

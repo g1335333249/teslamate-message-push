@@ -206,6 +206,17 @@ func (q *eventOutbox) deliver(ctx context.Context, key []byte, n *queuedNotifica
 		n.Card, n.Trip, n.Charge = &card, nil, nil
 	}
 	card := *n.Card
+	// Recheck privacy on each delivery. Never persist the station in a retry payload.
+	switch n.Kind {
+	case chargeStart, chargeEnd, chargeInterrupted, chargePowerDrop, chargeLevel:
+		if !n.LocationHidden && !n.At.IsZero() && showChargePlace(cfg.current()) {
+			place := chargePlaceAt(ctx, db, cfg, item.carID, n.At)
+			if place != "" {
+				card.Elements = append([]cardElement(nil), card.Elements...)
+				appendChargePlace(&card, place)
+			}
+		}
+	}
 	if cfg.on("privacy") && !n.LocationHidden && (item.kind == geofenceChange || item.kind == navigationLowBattery || item.kind == parkingSummary || n.Failures > 0 && (item.kind == driveStart || item.kind == driveEnd)) {
 		card = newTeslaMateCard(labelFor(item.kind), "orange")
 		card.Elements = []cardElement{cardNote("已按隐私设置隐藏地点信息")}

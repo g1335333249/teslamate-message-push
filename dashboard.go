@@ -33,6 +33,19 @@ func (a *adminServer) dashboard(w http.ResponseWriter, r *http.Request, c config
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	if r.URL.Query().Get("view") == "chargingPlace" {
+		if !c.on("mobile") || !showChargePlace(c) {
+			w.WriteHeader(403)
+			return
+		}
+		place := chargePlaceAt(ctx, a.db, c, id, time.Time{})
+		if !showChargePlace(c.current()) {
+			w.WriteHeader(403)
+			return
+		}
+		json.NewEncoder(w).Encode(place)
+		return
+	}
 	if raw := r.URL.Query().Get("curve"); raw != "" {
 		session, e := strconv.Atoi(raw)
 		if !c.on("chargeCharts") || !c.on("mobile") || a.db == nil || e != nil || session < 0 {

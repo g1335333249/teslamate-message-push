@@ -128,6 +128,9 @@ struct Cockpit: View {
             Spacer()
             Text(live.finish.map { "预计 " + String($0.timestamp.suffix(5)) + " 完成" } ?? "等待充电估时")
         }.font(.subheadline)
+        if garage.enabled("chargePlaces") && !garage.enabled("privacy") {
+            ChargingLocation(fence:live.place)
+        }
         if garage.enabled("chargeCharts") {
             LiveChargeGraph(fallback:powers)
         } else {
@@ -164,5 +167,34 @@ struct Cockpit: View {
             Text("余 \(digits(live.remaining)) km · \(digits(live.minutes,0)) 分钟 · 到达 \(digits(live.arrival,0))%").font(.caption)
         }
         NavigationLink("打开实时路线与导航") { QueryView(name:"实时行程") }.buttonStyle(.bordered)
+    }
+}
+
+struct ChargingLocation: View {
+    @EnvironmentObject var garage: Garage
+    let fence: String?
+    @State private var station = ""
+    @State private var looking = false
+    private var label: String {
+        if let fence, !fence.isEmpty {return fence}
+        if !station.isEmpty {return station}
+        return looking ? "正在获取充电地点" : "充电地点暂不可用"
+    }
+    private var key:String {
+        let minute=String(garage.overview?.now.prefix(16) ?? "")
+        return "\(minute)-\(fence ?? "")-\(garage.revision)"
+    }
+    var body: some View {
+        Label(label,systemImage:"mappin.and.ellipse")
+            .font(.subheadline.bold()).fixedSize(horizontal:false,vertical:true)
+            .task(id:key) {
+                guard (fence ?? "").isEmpty, let client=garage.client else{return}
+                looking=true
+                defer {looking=false}
+                var query=Period(today:garage.today).query(garage.selected)
+                query["view"]="chargingPlace"
+                let name:String?=try? await client.read("dashboard",query)
+                if !Task.isCancelled {station=name ?? ""}
+            }
     }
 }

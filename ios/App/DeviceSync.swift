@@ -93,7 +93,7 @@ struct EventDestination:View {
                             JourneyDetail(trip:drive,params:["car":String(event.car),"from":String(drive.Start.prefix(10)),"to":String(drive.Start.prefix(10))])
                         }else{EmptyState(text:"暂无匹配行程，等待 TeslaMate 写入后请查看行程")}
                     }
-                } else if event.kind=="charge_end" {
+                } else if ["charge_end","charge_interrupted"].contains(event.kind) {
                     let q=["car":String(event.car),"from":event.day,"to":event.day]
                     Remote(key:event.id.uuidString){client -> Finance in try await client.read("finance",q)} content:{ data in
                         List {

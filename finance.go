@@ -40,7 +40,7 @@ type station struct {
 }
 
 type bill struct {
-	EndAt int64
+	EndAt                   int64
 	Extras                  *adjustments
 	Estimate                *float64
 	Minutes                 float64
@@ -86,7 +86,7 @@ func editExpense(ctx context.Context, db *sql.DB, c config, id int, r *http.Requ
 	e.Car = id
 	prefix := carPrefix("expense", id)
 	if e.Category == "收藏" || e.Category == "取消收藏" {
-		if !c.on("stations") || c.on("privacy") || e.ID == "" {
+		if !c.on("stations") || !showChargePlace(c) || e.ID == "" {
 			return fmt.Errorf("收藏不可用")
 		}
 		k := carPrefix("star", id) + e.ID
@@ -211,7 +211,8 @@ func getFinance(ctx context.Context, db *sql.DB, c config, id int, w reportWindo
 			return f, err
 		}
 		b.Home = p.startGeofence.Valid && c.homeChargingIDs[int(p.startGeofence.Int64)]
-		b.EndAt=end.Unix()
+		p.id, p.carID = b.ID, id
+		b.EndAt = end.Unix()
 		b.Date = end.In(c.reportZone).Format("2006-01-02 15:04")
 		if e, ok := manual[b.ID]; ok && b.Cost == nil {
 			b.Cost = &e.Amount
@@ -256,16 +257,19 @@ func getFinance(ctx context.Context, db *sql.DB, c config, id int, w reportWindo
 			}
 		}
 	}
-	if !c.on("privacy") {
-		loadDrivePlaceNames(ctx, db, places)
-	}
+	chargeNames(ctx, db, c, places)
 	stars, _ := extras[string](c.store, carPrefix("star", id))
 	buckets := map[string]*station{}
 	var homeKWh, homeCost, otherKWh, otherCost float64
 	for i, p := range places {
 		b := &f.Bills[i]
-		b.Station = p.origin
-		key := placeKey(p.startGeofence, p.startAddress)
+		var key string
+		if showChargePlace(c.current()) {
+			b.Station = p.origin
+			key = stationKey(p)
+		} else {
+			b.Station = "地点已隐藏"
+		}
 		if b.Station == "" {
 			b.Station = "未标记地点"
 		}
