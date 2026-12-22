@@ -97,10 +97,19 @@ struct CameraCapture:UIViewControllerRepresentable {
         if [.authorizedWhenInUse,.authorizedAlways].contains(manager.authorizationStatus){manager.requestLocation()}
         else {distance="未获得定位权限"}
     }
-    func locationManagerDidChangeAuthorization(_ manager:CLLocationManager){if manager.authorizationStatus != .notDetermined && target != nil {request()}}
-    func locationManager(_ manager:CLLocationManager,didFailWithError error:Error){distance="暂时无法定位"}
-    func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]){
-        if let here=locations.last,let target { distance="直线距离约 \(digits(here.distance(from:target),0)) 米" }
+    nonisolated func locationManagerDidChangeAuthorization(_ manager:CLLocationManager){
+        Task { @MainActor in
+            if self.manager.authorizationStatus != .notDetermined && self.target != nil {self.request()}
+        }
+    }
+    nonisolated func locationManager(_ manager:CLLocationManager,didFailWithError error:Error){
+        Task { @MainActor in self.distance="暂时无法定位" }
+    }
+    nonisolated func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]){
+        guard let here=locations.last else{return}
+        Task { @MainActor in
+            if let target=self.target {self.distance="直线距离约 \(digits(here.distance(from:target),0)) 米"}
+        }
     }
 }
 

@@ -44,45 +44,71 @@ struct TodayDrive: View {
         p.start = Calendar.current.date(byAdding:.day,value:-29,to:p.end) ?? p.start
         return p.query(garage.selected).merging(["latest":"1","quick":"1"]){ $1 }
     }
+    private var loadKey: String {
+        let state = garage.car?.state ?? ""
+        let privacy = garage.enabled("privacy")
+        let maps = garage.enabled("maps")
+        return "\(garage.scope)|\(garage.today)|\(state)|\(privacy)|\(maps)|\(garage.revision)"
+    }
+
+    @MainActor private func fetch() async {
+        guard let client = garage.client else {return}
+        var params = query
+        do {
+            let first: JourneyPage = try await client.read("journal", params)
+            guard first.days != nil, !Task.isCancelled else {return}
+            page = first
+            if first.needsLookup {
+                params.removeValue(forKey:"quick")
+                let updated: JourneyPage = try await client.read("journal", params)
+                if !Task.isCancelled {page = updated}
+            }
+        } catch { /* The journal remains accessible if this optional preview fails. */ }
+    }
+
+    private func metrics(_ day: DaySummary?) -> some View {
+        let energy: Double? = (day?.Missing ?? 0) > 0 ? nil : (day?.KWh ?? 0)
+        let price: Double = garage.car?.live?.electric ?? 0
+        let cost: Double? = price > 0 ? energy.map { $0 * price } : nil
+        return HStack {
+            Metric(label:"里程",value:digits(day?.KM ?? 0),unit:"km")
+            Metric(label:"净耗电",value:digits(energy,2),unit:"kWh")
+            Metric(label:"估算电费",value:digits(cost,2),unit:"元")
+        }
+    }
+
+    private func latest(_ last: Journey) -> some View {
+        let params = query.filter { $0.key != "quick" }
+        return NavigationLink {
+            JourneyDetail(trip:last,params:params)
+        } label:{
+            VStack(alignment:.leading,spacing:8) {
+                SectionTitle(title:"最近行程",detail:last.Start+"  ›")
+                Text(garage.enabled("privacy") ? "已隐藏地点" : last.title).font(.subheadline.bold()).lineLimit(2)
+                if let points=last.Points, points.count>1 {
+                    RoutePreview(points:points,cursor:points.count-1)
+                        .frame(height:120).clipShape(RoundedRectangle(cornerRadius:15)).allowsHitTesting(false)
+                }
+            }
+        }.buttonStyle(.plain)
+    }
+
     var body: some View {
         Group {
             if let page {
                 let day = page.days?[garage.today]
-                let energy: Double? = (day?.Missing ?? 0) == 0 ? (day?.KWh ?? 0) : nil
                 Panel {
                     SectionTitle(title:"今日用车", detail:"\(day?.Drives ?? 0) 段 · 已结束")
-                    HStack {
-                        Metric(label:"里程",value:digits(day?.KM ?? 0),unit:"km")
-                        Metric(label:"净耗电",value:digits(energy,2),unit:"kWh")
-                        Metric(label:"估算电费",value:digits(energy.flatMap { e in
-                            guard let price=garage.car?.live?.electric,price>0 else{return nil}
-                            return price*e
-                        },2),unit:"元")
-                    }
+                    metrics(day)
                     if let last=page.rows.first {
                         Divider()
-                        NavigationLink {
-                            JourneyDetail(trip:last,params:query.filter{$0.key != "quick"})
-                        } label:{
-                            VStack(alignment:.leading,spacing:8) {
-                                SectionTitle(title:"最近行程",detail:last.Start+"  ›")
-                                Text(garage.enabled("privacy") ? "已隐藏地点" : last.title).font(.subheadline.bold()).lineLimit(2)
-                                if let points=last.Points, points.count>1 {
-                                    RoutePreview(points:points,cursor:points.count-1)
-                                        .frame(height:120).clipShape(RoundedRectangle(cornerRadius:15)).allowsHitTesting(false)
-                                }
-                            }
-                        }.buttonStyle(.plain)
+                        latest(last)
                     }
                 }
             } else { Color.clear.frame(height:1) }
-        }.task(id:garage.scope+garage.today+(garage.car?.state ?? "")+String(garage.enabled("privacy"))+String(garage.enabled("maps"))+String(garage.revision)) {
+        }.task(id:loadKey) {
             page=nil
-            guard let client=garage.client else{return}
-            let q=query
-            guard let result:JourneyPage = try? await client.read("journal",q),!Task.isCancelled,result.days != nil else{return}
-            page=result
-            if result.needsLookup, let next:JourneyPage=try? await client.read("journal",q.filter{$0.key != "quick"}), !Task.isCancelled {page=next}
+            await fetch()
         }
     }
 }
